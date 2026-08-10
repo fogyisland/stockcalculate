@@ -11,6 +11,9 @@
     "prisma:seed": "tsx prisma/seed.ts",
     "tsc": "tsc --noEmit"
   },
+  "prisma": {
+    "seed": "tsx prisma/seed.ts"
+  },
   "dependencies": {
     "next": "^15.1.11",
     "react": "^19.0.0",
