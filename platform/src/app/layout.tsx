@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Providers } from "./providers";
 
 export const metadata = {
   title: "Stock Platform",
@@ -8,7 +9,9 @@ export const metadata = {
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="zh-CN">
-      <body>{children}</body>
+      <body style={{ margin: 0 }}>
+        <Providers>{children}</Providers>
+      </body>
     </html>
   );
 }
