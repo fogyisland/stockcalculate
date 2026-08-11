@@ -417,21 +417,37 @@ export class DataService {
       return { done: 0, total: 0, failed: 0, sample: [] };
     }
 
-    const sql = `
-      SELECT
-        COUNT(*)::DOUBLE AS done,
-        SUM(CASE WHEN rows = 0 THEN 1 ELSE 0 END)::DOUBLE AS failed
-      FROM read_parquet('${progressPath}')
-    `;
+    // minute_5m/_progress.parquet uses a different schema (code, rows_5m, rows_10m)
+    // — no `last_date`, no plain `rows` — so we branch on dir.
+    const isMinute5m = dir === "minute_5m";
+
+    const sql = isMinute5m
+      ? `
+        SELECT
+          COUNT(*)::DOUBLE AS done,
+          SUM(CASE WHEN rows_5m = 0 AND rows_10m = 0 THEN 1 ELSE 0 END)::DOUBLE AS failed
+        FROM read_parquet('${progressPath}')
+      `
+      : `
+        SELECT
+          COUNT(*)::DOUBLE AS done,
+          SUM(CASE WHEN rows = 0 THEN 1 ELSE 0 END)::DOUBLE AS failed
+        FROM read_parquet('${progressPath}')
+      `;
     const result = await this.state!.conn.run(sql);
     const rows = await result.getRows();
     const done = Number(rows[0]?.[0] ?? 0);
     const failed = Number(rows[0]?.[1] ?? 0);
 
-    const sampleSql = `
-      SELECT code FROM read_parquet('${progressPath}')
-      ORDER BY last_date DESC NULLS LAST LIMIT 5
-    `;
+    const sampleSql = isMinute5m
+      ? `
+        SELECT code FROM read_parquet('${progressPath}')
+        ORDER BY code LIMIT 5
+      `
+      : `
+        SELECT code FROM read_parquet('${progressPath}')
+        ORDER BY last_date DESC NULLS LAST LIMIT 5
+      `;
     const sampleRes = await this.state!.conn.run(sampleSql);
     const sampleRows = await sampleRes.getRows();
     const sample = sampleRows.map((r: unknown[]) => String(r[0]));
