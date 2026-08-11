@@ -57,6 +57,15 @@ export interface MinuteBar {
   amount: number;
 }
 
+export type ProgressDir = "daily" | "minute_5m" | "minute_10m";
+
+export interface ProgressInfo {
+  done: number;
+  total: number;
+  failed: number;
+  sample: string[];
+}
+
 interface DataServiceInternal {
   instance: DuckDBInstance;
   conn: any;
@@ -395,6 +404,51 @@ export class DataService {
       volume: Number(r.volume),
       amount: Number(r.amount)
     }));
+  }
+
+  async getProgress(dir: ProgressDir): Promise<ProgressInfo> {
+    await this.ensureReady();
+    const dirAbs = path.join(DATA_DIR, dir);
+    const progressPath = path.join(dirAbs, "_progress.parquet").replace(/\\/g, "/");
+
+    try {
+      await (fs as any).access(path.join(dirAbs, "_progress.parquet"));
+    } catch {
+      return { done: 0, total: 0, failed: 0, sample: [] };
+    }
+
+    const sql = `
+      SELECT
+        COUNT(*)::DOUBLE AS done,
+        SUM(CASE WHEN rows = 0 THEN 1 ELSE 0 END)::DOUBLE AS failed
+      FROM read_parquet('${progressPath}')
+    `;
+    const result = await this.state!.conn.run(sql);
+    const rows = await result.getRows();
+    const done = Number(rows[0]?.[0] ?? 0);
+    const failed = Number(rows[0]?.[1] ?? 0);
+
+    const sampleSql = `
+      SELECT code FROM read_parquet('${progressPath}')
+      ORDER BY last_date DESC NULLS LAST LIMIT 5
+    `;
+    const sampleRes = await this.state!.conn.run(sampleSql);
+    const sampleRows = await sampleRes.getRows();
+    const sample = sampleRows.map((r: unknown[]) => String(r[0]));
+
+    const total = await this.listStocksTotal();
+    return { done, total, failed, sample };
+  }
+
+  private async ensureReady(): Promise<void> {
+    if (!this.state) await this.init();
+  }
+
+  private async listStocksTotal(): Promise<number> {
+    await this.ensureReady();
+    const r = await this.state!.conn.run("SELECT COUNT(*)::DOUBLE FROM stock_list");
+    const rows = await r.getRows();
+    return Number(rows[0]?.[0] ?? 0);
   }
 
   /** Creates the `daily_<code>` view on first use; subsequent calls are no-ops. */
