@@ -78,7 +78,7 @@ model CollectionJob {
   done        Int       @default(0)
   failed      Int       @default(0)
   error       String?
-  logTail     String    @default("")
+  logTail     String    @db.Text
   createdAt   DateTime  @default(now())
 
   logs        CollectionLog[]

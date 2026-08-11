@@ -90,6 +90,7 @@ export class JobManager {
         status: "pending",
         trigger: "manual",
         scheduledAt: new Date(),
+        logTail: "",
       },
     });
     const rec = toRecord(job);
@@ -194,7 +195,7 @@ export class JobManager {
         data: {
           status: ok ? "done" : "failed",
           finishedAt,
-          logTail: buf.join("\n"),
+          logTail: buf.join("\n").slice(-8000),
           error: ok ? null : `exit ${code}`,
         },
       });
@@ -209,7 +210,7 @@ export class JobManager {
         data: {
           status: "failed",
           finishedAt: new Date(),
-          logTail: buf.join("\n"),
+          logTail: buf.join("\n").slice(-8000),
           error: `spawn failed: ${err.message}`,
         },
       });
