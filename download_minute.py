@@ -54,10 +54,12 @@ def resample_10m(df: pd.DataFrame) -> pd.DataFrame:
             "low": "min",
             "close": "last",
             "volume": "sum",
+            "amount": "sum",
         }).dropna()
+        agg = agg.reset_index().rename(columns={"datetime": "day"})
+        agg["day"] = agg["day"].dt.strftime("%Y-%m-%d %H:%M:%S")
         parts.append(agg)
     out = pd.concat(parts) if parts else pd.DataFrame()
-    out = out.reset_index().rename(columns={"index": "datetime"})
     return out
 
 

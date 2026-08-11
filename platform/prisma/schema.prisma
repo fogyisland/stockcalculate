@@ -64,3 +64,37 @@ model Session {
   @@index([token])
   @@index([expiresAt])
 }
+
+model CollectionJob {
+  id          Int       @id @default(autoincrement())
+  taskName    String
+  status      String
+  trigger     String
+  cron        String?
+  scheduledAt DateTime?
+  startedAt   DateTime?
+  finishedAt  DateTime?
+  total       Int       @default(0)
+  done        Int       @default(0)
+  failed      Int       @default(0)
+  error       String?
+  logTail     String    @default("")
+  createdAt   DateTime  @default(now())
+
+  logs        CollectionLog[]
+
+  @@index([status, scheduledAt])
+  @@index([taskName, status])
+}
+
+model CollectionLog {
+  id        Int      @id @default(autoincrement())
+  jobId     Int
+  level     String
+  message   String
+  createdAt DateTime @default(now())
+
+  job       CollectionJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId, createdAt])
+}
