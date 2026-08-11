@@ -9,6 +9,7 @@ import akshare as ak
 ROOT = Path("data")
 LIST_PATH = ROOT / "stock_list.parquet"
 MINUTE_DIR = ROOT / "minute_5m"
+MINUTE_10M_DIR = ROOT / "minute_10m"
 LOG_PATH = MINUTE_DIR / "_download.log"
 PROGRESS_PATH = MINUTE_DIR / "_progress.parquet"
 
@@ -116,7 +117,8 @@ def main() -> None:
         df5.to_parquet(MINUTE_DIR / f"{code}_5m.parquet", index=False)
         df10 = resample_10m(df5)
         if not df10.empty:
-            df10.to_parquet(MINUTE_DIR / f"{code}_10m.parquet", index=False)
+            MINUTE_10M_DIR.mkdir(parents=True, exist_ok=True)
+            df10.to_parquet(MINUTE_10M_DIR / f"{code}_10m.parquet", index=False)
         progress.loc[len(progress)] = [code, len(df5), len(df10)]
         save_progress(progress)
         append_log(f"{i}/{len(codes)} {code} 5m={len(df5)} 10m={len(df10)}")
