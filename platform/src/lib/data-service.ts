@@ -15,6 +15,18 @@ export interface Stock {
   status: string;
 }
 
+export interface ListStocksFilter {
+  market?: string;
+  q?: string;
+  page: number;
+  pageSize: number;
+}
+
+export interface ListStocksResult {
+  items: Stock[];
+  total: number;
+}
+
 interface DataServiceInternal {
   instance: DuckDBInstance;
   conn: any;
@@ -86,6 +98,62 @@ export class DataService {
       list_date: this.normalizeDate(r.list_date),
       status: r.status
     };
+  }
+
+  async listStocks(filter: ListStocksFilter): Promise<ListStocksResult> {
+    await this.init();
+    if (!this.state) throw new Error("DataService not initialized");
+    const { conn } = this.state;
+
+    const conditions: string[] = [];
+    const params: any[] = [];
+    if (filter.market) {
+      // Parquet stores Chinese market names ("上交所"...), while the API/UI uses
+      // the canonical "SH"/"SZ"/"BJ" codes. Match either form so the filter works
+      // regardless of how the source data was generated.
+      conditions.push(`market IN ($${params.length + 1}, $${params.length + 2})`);
+      params.push(filter.market, this.toRawMarket(filter.market));
+    }
+    if (filter.q) {
+      conditions.push(`(code LIKE $${params.length + 1} OR name LIKE $${params.length + 2})`);
+      params.push(`%${filter.q}%`, `%${filter.q}%`);
+    }
+
+    const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+    const offset = (filter.page - 1) * filter.pageSize;
+
+    const totalReader = await conn.runAndReadAll(
+      `SELECT COUNT(*) AS n FROM stock_list ${where}`,
+      params
+    );
+    const total = Number((totalReader.getRowObjects() as any[])[0].n);
+
+    const pageReader = await conn.runAndReadAll(
+      `SELECT code, name, market, industry, list_date, status
+       FROM stock_list ${where}
+       ORDER BY code
+       LIMIT ${filter.pageSize} OFFSET ${offset}`,
+      params
+    );
+
+    const items = (pageReader.getRowObjects() as any[]).map(r => ({
+      code: r.code,
+      name: r.name,
+      market: this.normalizeMarket(r.market),
+      industry: r.industry,
+      list_date: this.normalizeDate(r.list_date),
+      status: r.status
+    }));
+
+    return { items, total };
+  }
+
+  /** Inverse of normalizeMarket: canonical code -> value as stored in the parquet. */
+  private toRawMarket(market: string): string {
+    if (market === "SH") return "上交所";
+    if (market === "SZ") return "深交所";
+    if (market === "BJ") return "北交所";
+    return market;
   }
 
   private normalizeMarket(raw: unknown): "SH" | "SZ" | "BJ" {
