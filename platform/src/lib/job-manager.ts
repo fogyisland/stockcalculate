@@ -328,10 +328,10 @@ function logDirFor(taskName: TaskName): string {
 
 function buildCommand(taskName: TaskName): { cmd: string; args: string[] } {
   if (taskName === "adjust_factors") {
-    return {
-      cmd: PYTHON_CMD,
-      args: ["scripts/fetch_adjust_factors.py"],  // requires --code arg, patched in Task 5 if needed
-    };
+    // Batch driver: no args = process every stock that has a daily parquet.
+    // The single-stock scripts/fetch_adjust_factors.py requires --code and
+    // cannot be invoked from here.
+    return { cmd: PYTHON_CMD, args: ["scripts/batch_fetch_adjust_factors.py"] };
   }
   const scriptMap: Record<Exclude<TaskName, "adjust_factors">, string> = {
     stock_list: "download_stock_list.py",
