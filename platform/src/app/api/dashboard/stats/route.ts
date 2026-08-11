@@ -1,0 +1,122 @@
+import { NextResponse } from "next/server";
+import { promises as fs } from "fs";
+import path from "path";
+import { requirePermission } from "@/lib/auth";
+import { dataService } from "@/lib/data-service";
+import { JobManager, JobRecord } from "@/lib/job-manager";
+import { prisma } from "@/lib/prisma";
+
+export const runtime = "nodejs";
+
+interface MarketBreakdown {
+  sh: number;
+  sz: number;
+  bj: number;
+}
+
+interface DashboardStats {
+  totalStocks: number;
+  withDaily: number;
+  withAdjust: number;
+  lastDailyDate: string | null;
+  lastMinuteDate: string | null;
+  byMarket: MarketBreakdown;
+  recentJobs: JobRecord[];
+  runningJobs: number;
+  jobTotals: { done: number; failed: number };
+}
+
+async function countAdjustFactors(): Promise<number> {
+  const adjustDir = path.resolve(process.cwd(), "..", "data", "adjust_factors");
+  try {
+    const files = await fs.readdir(adjustDir);
+    return files.filter(f => f.endsWith(".parquet") && !f.startsWith("_")).length;
+  } catch {
+    return 0;
+  }
+}
+
+async function queryMaxDay(conn: { runAndReadAll: Function }, pattern: string): Promise<string | null> {
+  try {
+    const reader = await conn.runAndReadAll(
+      `SELECT MAX(day) AS last FROM read_parquet('${pattern}')`
+    );
+    const rows = reader.getRowObjects() as { last: unknown }[];
+    const raw = rows[0]?.last;
+    if (raw == null) return null;
+    const text = String(raw);
+    return text.length >= 10 ? text.slice(0, 10) : text;
+  } catch {
+    return null;
+  }
+}
+
+async function getMarketBreakdown(conn: { runAndReadAll: Function }): Promise<MarketBreakdown> {
+  const fallback: MarketBreakdown = { sh: 0, sz: 0, bj: 0 };
+  try {
+    const reader = await conn.runAndReadAll(
+      `SELECT market, COUNT(*) AS n FROM stock_list GROUP BY market`
+    );
+    const rows = reader.getRowObjects() as { market: string; n: number }[];
+    const out: MarketBreakdown = { ...fallback };
+    for (const row of rows) {
+      const n = Number(row.n);
+      const m = row.market;
+      if (m === "上交所" || m === "SH") out.sh += n;
+      else if (m === "深交所" || m === "SZ") out.sz += n;
+      else if (m === "北交所" || m === "BJ") out.bj += n;
+    }
+    return out;
+  } catch {
+    return fallback;
+  }
+}
+
+export async function GET() {
+  try {
+    await requirePermission("data:read");
+
+    const { total: totalStocks } = await dataService.listStocks({ page: 1, pageSize: 1 });
+    const dailyProgress = await dataService.getProgress("daily");
+    const withAdjust = await countAdjustFactors();
+
+    await dataService.init();
+    // Access the internal singleton connection. `dataService` keeps a single
+    // conn open; we share it here to avoid spawning one per request.
+    const conn = (dataService as unknown as { state: { conn: { runAndReadAll: Function } } }).state.conn;
+
+    const dataDir = path.resolve(process.cwd(), "..", "data").replace(/\\/g, "/");
+    const lastDailyDate = await queryMaxDay(conn, `${dataDir}/daily/*.parquet`);
+    const lastMinuteDate = await queryMaxDay(conn, `${dataDir}/minute_5m/*.parquet`);
+
+    const byMarket = await getMarketBreakdown(conn);
+
+    const recentJobs = await JobManager.getInstance().listJobs({ limit: 5 });
+    const runningJobs = await prisma.collectionJob.count({
+      where: { status: { in: ["pending", "running"] } }
+    });
+
+    const [doneCount, failedCount] = await Promise.all([
+      prisma.collectionJob.count({ where: { status: "done" } }),
+      prisma.collectionJob.count({ where: { status: "failed" } })
+    ]);
+
+    const stats: DashboardStats = {
+      totalStocks,
+      withDaily: dailyProgress.total,
+      withAdjust,
+      lastDailyDate,
+      lastMinuteDate,
+      byMarket,
+      recentJobs,
+      runningJobs,
+      jobTotals: { done: doneCount, failed: failedCount }
+    };
+
+    return NextResponse.json(stats);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "internal error";
+    const status = message === "unauthorized" ? 401 : message === "forbidden" ? 403 : 500;
+    return NextResponse.json({ error: message }, { status });
+  }
+}
