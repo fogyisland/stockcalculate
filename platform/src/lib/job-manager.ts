@@ -2,11 +2,11 @@ import { spawn, ChildProcess } from "child_process";
 import path from "path";
 import { promises as fs } from "fs";
 import { prisma } from "@/lib/prisma";
-import cronParser from "cron-parser";
-// Note: cron-parser v5 uses `cronParser.parse(cron)` (not `parseExpression`).
-// v4 used `parseExpression` returning an iterator with `.next().toDate()`.
-// v5 returns a CronExpression object directly; call `.next().toDate()` on it.
-// The brief assumed v4 API.
+import { CronExpressionParser } from "cron-parser";
+// cron-parser v5 is CommonJS: the module's default export is the whole
+// namespace object, so `cronParser.parse(...)` is undefined. The static
+// `parse` lives on the `CronExpressionParser` class — use the named import.
+// Returns a CronExpression; call `.next().toDate()` for the next fire time.
 
 export type TaskName = "stock_list" | "daily" | "minute" | "adjust_factors";
 export type JobStatus = "pending" | "running" | "done" | "failed";
@@ -143,7 +143,7 @@ export class JobManager {
   }
 
   async scheduleCron(taskName: TaskName, cron: CronExpression): Promise<JobRecord> {
-    const next = cronParser.parse(cron).next().toDate();
+    const next = CronExpressionParser.parse(cron).next().toDate();
     const job = await prisma.collectionJob.create({
       data: {
         taskName,
@@ -187,7 +187,7 @@ export class JobManager {
   ): Promise<void> {
     if (originalTrigger !== "scheduled" || !originalCron) return;
     try {
-      const next = cronParser.parse(originalCron).next().toDate();
+      const next = CronExpressionParser.parse(originalCron).next().toDate();
       await prisma.collectionJob.create({
         data: {
           taskName,
