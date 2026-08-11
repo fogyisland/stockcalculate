@@ -81,7 +81,9 @@ export interface ScreenFilter {
   lastPb?: [number?, number?];
   lastTurn?: [number?, number?];
   isSt?: 0 | 1;
+  /** 20-day average daily volume, in shares (股) as stored in the daily parquet. */
   avgVolumeN?: [number?, number?];
+  /** 20-day price change, in percent (e.g. `5` means +5%). */
   changePctN?: [number?, number?];
   excludeLimit?: boolean;
   nameSearch?: string;
@@ -577,7 +579,9 @@ export class DataService {
       window_20d AS (
         SELECT code,
           AVG(volume) AS avg_volume,
-          FIRST(close ORDER BY date DESC) / NULLIF(FIRST(close ORDER BY date ASC), 0) - 1
+          -- Expressed in percent (not a 0-1 ratio) so the screener filter and
+          -- the table column share the unit the UI labels advertise.
+          (FIRST(close ORDER BY date DESC) / NULLIF(FIRST(close ORDER BY date ASC), 0) - 1) * 100
             AS change_pct_20d
         FROM read_parquet('${dailyGlob}')
         WHERE date >= (SELECT MAX(date) FROM read_parquet('${dailyGlob}')) - INTERVAL '20 days'
