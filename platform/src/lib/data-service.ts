@@ -81,11 +81,33 @@ export class DataService {
     return {
       code: r.code,
       name: r.name,
-      market: r.market,
+      market: this.normalizeMarket(r.market),
       industry: r.industry,
-      list_date: r.list_date,
+      list_date: this.normalizeDate(r.list_date),
       status: r.status
     };
+  }
+
+  private normalizeMarket(raw: unknown): "SH" | "SZ" | "BJ" {
+    if (raw === "SH" || raw === "SZ" || raw === "BJ") return raw;
+    if (raw === "上交所") return "SH";
+    if (raw === "深交所") return "SZ";
+    if (raw === "北交所") return "BJ";
+    // Unknown value: fall back to casting raw string if possible, else "SH" as safe default
+    if (typeof raw === "string") return (raw as "SH" | "SZ" | "BJ");
+    return "SH";
+  }
+
+  private normalizeDate(raw: unknown): string {
+    if (raw == null) return "";
+    if (typeof raw === "string") return raw;
+    if (raw instanceof Date) return raw.toISOString().slice(0, 10);
+    // DuckDBTimestampNanosecondsValue shape: { nanos: bigint }
+    const nanos = (raw as any)?.nanos;
+    if (typeof nanos === "bigint" || typeof nanos === "number") {
+      return new Date(Number(nanos) / 1_000_000).toISOString().slice(0, 10);
+    }
+    return "";
   }
 
   hasDaily(code: string): boolean {
