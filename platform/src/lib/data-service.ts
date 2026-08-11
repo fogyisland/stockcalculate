@@ -47,6 +47,16 @@ export interface GetDailyOpts {
   adjust?: "none" | "qfq" | "hfq";
 }
 
+export interface MinuteBar {
+  datetime: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  amount: number;
+}
+
 interface DataServiceInternal {
   instance: DuckDBInstance;
   conn: any;
@@ -55,6 +65,8 @@ interface DataServiceInternal {
   registeredDaily: Set<string>;
   /** Codes for which an `adjust_factors_<code>` view has already been created on `conn`. */
   registeredAdjust: Set<string>;
+  /** Keys ("<period>_<code>") for which a `minute_<period>m_<code>` view has been created. */
+  registeredMinute: Set<string>;
 }
 
 export class DataService {
@@ -105,7 +117,8 @@ export class DataService {
       conn,
       dailyFiles,
       registeredDaily: new Set<string>(),
-      registeredAdjust: new Set<string>()
+      registeredAdjust: new Set<string>(),
+      registeredMinute: new Set<string>()
     };
     (globalThis as any).__dataServiceState = this.state;
     console.log(`DataService.init done: stock_list + ${dailyFiles.size} daily files cached`);
@@ -310,6 +323,75 @@ export class DataService {
       low: Number(r.low),
       close: Number(r.close),
       // volume is BIGINT -> bigint in JS; Number() is required, not cosmetic.
+      volume: Number(r.volume),
+      amount: Number(r.amount)
+    }));
+  }
+
+  /**
+   * Minute bars for `code` at `period` minutes (5 or 10), ascending by time.
+   * Returns [] when no minute parquet exists for the code.
+   *
+   * `date` (optional): YYYY-MM-DD bounds to a single trading day. Without a
+   * date, returns ALL bars for the code (likely a lot — UI should default to
+   * a date).
+   *
+   * The minute parquet schema has been probed: the time column is `day`
+   * (string like "2026-06-11 11:25:00") and numeric columns arrive as strings
+   * (the parquet is duckdb→pandas with default object dtype). We cast everything
+   * explicitly in SQL to avoid relying on JS coercion.
+   */
+  async getMinute(code: string, period: "5" | "10", date?: string): Promise<MinuteBar[]> {
+    await this.init();
+    if (!this.state) throw new Error("DataService not initialized");
+    if (!CODE_RE.test(code)) throw new Error(`invalid code: ${code}`);
+    const { conn } = this.state;
+
+    const folder = period === "5" ? "minute_5m" : "minute_10m";
+    const file = path.join(DATA_DIR, folder, `${code}_${period}m.parquet`);
+    let exists = false;
+    try {
+      await fs.access(file);
+      exists = true;
+    } catch {
+      exists = false;
+    }
+    if (!exists) return [];
+
+    const viewName = `minute_${period}m_${code}`;
+    const cacheKey = `${period}_${code}`;
+    if (!this.state.registeredMinute.has(cacheKey)) {
+      await conn.run(
+        `CREATE OR REPLACE VIEW ${viewName} AS
+         SELECT * FROM read_parquet('${file.replace(/\\/g, "/")}')`
+      );
+      this.state.registeredMinute.add(cacheKey);
+    }
+
+    const conditions: string[] = [];
+    const params: any[] = [];
+    if (date) {
+      // The `day` column is a string like "2026-06-11 11:25:00", so we compare
+      // by substring on the date prefix. This avoids depending on implicit
+      // string-to-timestamp casting across DuckDB versions.
+      conditions.push(`day LIKE $${params.length + 1}`);
+      params.push(`${date}%`);
+    }
+    const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+
+    const reader = await conn.runAndReadAll(
+      `SELECT day, open, high, low, close, volume, amount
+       FROM ${viewName} ${where}
+       ORDER BY day`,
+      params
+    );
+
+    return (reader.getRowObjects() as any[]).map(r => ({
+      datetime: String(r.day),
+      open: Number(r.open),
+      high: Number(r.high),
+      low: Number(r.low),
+      close: Number(r.close),
       volume: Number(r.volume),
       amount: Number(r.amount)
     }));
