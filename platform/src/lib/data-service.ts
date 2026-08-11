@@ -1,4 +1,5 @@
 import { promises as fs } from "fs";
+import { spawn } from "child_process";
 import path from "path";
 import { DuckDBInstance } from "@duckdb/node-api";
 
@@ -52,6 +53,8 @@ interface DataServiceInternal {
   dailyFiles: Set<string>;
   /** Codes for which a `daily_<code>` view has already been created on `conn`. */
   registeredDaily: Set<string>;
+  /** Codes for which an `adjust_factors_<code>` view has already been created on `conn`. */
+  registeredAdjust: Set<string>;
 }
 
 export class DataService {
@@ -97,7 +100,13 @@ export class DataService {
       console.warn("daily dir not found:", DAILY_DIR);
     }
 
-    this.state = { instance, conn, dailyFiles, registeredDaily: new Set<string>() };
+    this.state = {
+      instance,
+      conn,
+      dailyFiles,
+      registeredDaily: new Set<string>(),
+      registeredAdjust: new Set<string>()
+    };
     (globalThis as any).__dataServiceState = this.state;
     console.log(`DataService.init done: stock_list + ${dailyFiles.size} daily files cached`);
   }
@@ -213,11 +222,15 @@ export class DataService {
   }
 
   /**
-   * Raw (unadjusted) daily bars for `code`, ascending by date.
+   * Daily bars for `code`, ascending by date.
    * Returns [] when no daily parquet exists for the code.
    *
-   * NOTE: `opts.adjust` is not honoured yet — every call returns raw prices.
-   * qfq/hfq are implemented in Task 5.
+   * `opts.adjust`:
+   *   - "none" (default): raw unadjusted prices.
+   *   - "qfq": 前复权. Multiplies each bar by `latestFactor / curFactor`,
+   *     where `curFactor` is the carried-forward BaoStock adjust factor for
+   *     that day. The latest day's close is preserved.
+   *   - "hfq": 后复权. Multiplies each bar by `curFactor` directly.
    */
   async getDaily(code: string, opts: GetDailyOpts = {}): Promise<DailyBar[]> {
     await this.init();
@@ -241,6 +254,46 @@ export class DataService {
       params.push(opts.end);
     }
     const where = `WHERE ${conditions.join(" AND ")}`;
+
+    if (opts.adjust && opts.adjust !== "none") {
+      const factors = await this.ensureAdjustFactors(code);
+      if (factors.length === 0) {
+        console.warn(`adjust factor fetch failed for ${code}, returning raw`);
+        // fall through to raw
+      } else {
+        const latestFactor = factors[factors.length - 1].factor;
+        // BaoStock's adjust_factor parquet only contains rows for event days.
+        // Use a correlated subquery to carry the most recent event's factor
+        // forward to non-event days. NULL `cur` (no event yet) defaults to 1.0.
+        const reader = await conn.runAndReadAll(
+          `SELECT
+             d.date, d.open, d.high, d.low, d.close, d.volume, d.amount,
+             COALESCE(
+               (SELECT factor FROM adjust_factors_${code} af
+                WHERE CAST(af.date AS DATE) <= CAST(d.date AS DATE)
+                ORDER BY af.date DESC LIMIT 1),
+               1.0
+             ) AS cur
+           FROM daily_${code} d
+           ${where}
+           ORDER BY d.date`,
+          params
+        );
+        return (reader.getRowObjects() as any[]).map(r => {
+          const cur = Number(r.cur);
+          const ratio = opts.adjust === "qfq" ? latestFactor / cur : cur;
+          return {
+            date: this.normalizeDate(r.date),
+            open: Number(r.open) * ratio,
+            high: Number(r.high) * ratio,
+            low: Number(r.low) * ratio,
+            close: Number(r.close) * ratio,
+            volume: Number(r.volume),
+            amount: Number(r.amount)
+          };
+        });
+      }
+    }
 
     const reader = await conn.runAndReadAll(
       `SELECT date, open, high, low, close, volume, amount
@@ -276,6 +329,92 @@ export class DataService {
        SELECT * FROM read_parquet('${file}')`
     );
     registeredDaily.add(code);
+  }
+
+  /**
+   * Ensures the adjust factor parquet exists for `code` and returns its rows.
+   * If the parquet is missing, spawns the Python helper to fetch from BaoStock.
+   * Returns [] if fetch fails (caller should fall back to raw).
+   */
+  private async ensureAdjustFactors(code: string): Promise<{ date: string; factor: number }[]> {
+    if (!this.state) throw new Error("DataService not initialized");
+    if (!CODE_RE.test(code)) throw new Error(`invalid code: ${code}`);
+
+    const file = path.join(DATA_DIR, "adjust_factors", `${code}.parquet`);
+    const fileForDuck = file.replace(/\\/g, "/");
+
+    if (await this.adjustParquetExists(file)) {
+      await this.ensureAdjustFactorsView(code);
+      const { conn } = this.state;
+      const reader = await conn.runAndReadAll(
+        `SELECT date, factor FROM read_parquet('${fileForDuck}') ORDER BY date`
+      );
+      return (reader.getRowObjects() as any[]).map(r => ({
+        date: String(r.date).slice(0, 10),
+        factor: Number(r.factor)
+      }));
+    }
+
+    // Not cached — fetch via the Python helper.
+    const exitCode = await new Promise<number>((resolve) => {
+      const proc = spawn("python", ["scripts/fetch_adjust_factors.py", code], {
+        cwd: path.resolve(process.cwd(), "..")
+      });
+      let stderr = "";
+      proc.stderr.on("data", d => { stderr += d.toString(); });
+      proc.on("error", err => {
+        console.error(`adjust factor spawn failed for ${code}: ${err.message}`);
+        resolve(1);
+      });
+      proc.on("close", code2 => {
+        if (code2 !== 0) {
+          console.error(`adjust factor fetch failed for ${code} (exit ${code2}): ${stderr}`);
+        }
+        resolve(code2 ?? 1);
+      });
+    });
+
+    if (exitCode !== 0) return [];
+
+    if (!(await this.adjustParquetExists(file))) {
+      console.error(`adjust factor parquet missing after fetch for ${code}`);
+      return [];
+    }
+
+    await this.ensureAdjustFactorsView(code);
+    const { conn } = this.state;
+    const reader = await conn.runAndReadAll(
+      `SELECT date, factor FROM read_parquet('${fileForDuck}') ORDER BY date`
+    );
+    return (reader.getRowObjects() as any[]).map(r => ({
+      date: String(r.date).slice(0, 10),
+      factor: Number(r.factor)
+    }));
+  }
+
+  private async adjustParquetExists(file: string): Promise<boolean> {
+    try {
+      await fs.access(file);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Creates the `adjust_factors_<code>` view on first use; subsequent calls are no-ops. */
+  private async ensureAdjustFactorsView(code: string): Promise<void> {
+    if (!this.state) throw new Error("DataService not initialized");
+    const { conn, registeredAdjust } = this.state;
+
+    if (registeredAdjust.has(code)) return;
+    if (!CODE_RE.test(code)) throw new Error(`invalid code: ${code}`);
+
+    const file = path.join(DATA_DIR, "adjust_factors", `${code}.parquet`).replace(/\\/g, "/");
+    await conn.run(
+      `CREATE OR REPLACE VIEW adjust_factors_${code} AS
+       SELECT date, factor FROM read_parquet('${file}')`
+    );
+    registeredAdjust.add(code);
   }
 }
 
