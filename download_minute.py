@@ -41,6 +41,12 @@ def resample_10m(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return df
     df = df.copy()
+    # akshare returns every column as object dtype (strings). The agg dict below
+    # would then run string ops: "sum" concatenates instead of adding, and
+    # "max"/"min" compare lexicographically ("10.020" < "9.990"). Coerce first.
+    for col in ("open", "high", "low", "close", "volume", "amount"):
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    df = df.dropna(subset=["open", "high", "low", "close", "volume", "amount"])
     df["datetime"] = pd.to_datetime(df["day"])
     df = df.set_index("datetime").sort_index()
 
