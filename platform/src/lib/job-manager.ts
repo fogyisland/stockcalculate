@@ -1,0 +1,261 @@
+import { spawn, ChildProcess } from "child_process";
+import path from "path";
+import { promises as fs } from "fs";
+import { prisma } from "@/lib/prisma";
+
+export type TaskName = "stock_list" | "daily" | "minute" | "adjust_factors";
+export type JobStatus = "pending" | "running" | "done" | "failed";
+export type TriggerKind = "manual" | "scheduled";
+
+export interface JobRecord {
+  id: number;
+  taskName: TaskName;
+  status: JobStatus;
+  trigger: TriggerKind;
+  cron: string | null;
+  scheduledAt: Date | null;
+  startedAt: Date | null;
+  finishedAt: Date | null;
+  total: number;
+  done: number;
+  failed: number;
+  error: string | null;
+  logTail: string;
+  createdAt: Date;
+}
+
+const REPO_ROOT = path.resolve(process.cwd(), "..");
+const PYTHON_CMD = "python";
+const LOG_TAIL_MAX = 200;
+const STALE_MINUTES = 30;
+
+interface Internal {
+  currentProc: ChildProcess | null;
+  currentJobId: number | null;
+  pendingQueue: number[];
+  logBuffers: Map<number, string[]>;
+}
+
+interface JobManagerGlobals {
+  instance: JobManager | null;
+  started: boolean;
+  state: Internal | null;
+}
+
+const G = globalThis as unknown as { __jobManager?: JobManagerGlobals };
+
+export class JobManager {
+  private state: Internal;
+
+  private constructor() {
+    this.state = {
+      currentProc: null,
+      currentJobId: null,
+      pendingQueue: [],
+      logBuffers: new Map(),
+    };
+  }
+
+  static getInstance(): JobManager {
+    if (!G.__jobManager) {
+      G.__jobManager = { instance: null, started: false, state: null };
+    }
+    if (!G.__jobManager.instance) {
+      const jm = new JobManager();
+      G.__jobManager.instance = jm;
+      if (G.__jobManager.state) {
+        jm.state = G.__jobManager.state;
+      }
+    }
+    return G.__jobManager.instance;
+  }
+
+  async start(): Promise<void> {
+    if (G.__jobManager?.started) return;
+    if (G.__jobManager) G.__jobManager.started = true;
+
+    const cutoff = new Date(Date.now() - STALE_MINUTES * 60 * 1000);
+    await prisma.collectionJob.updateMany({
+      where: { status: "running", startedAt: { lt: cutoff } },
+      data: { status: "failed", error: "stale recovery", finishedAt: new Date() },
+    });
+
+    await this.runNext();
+  }
+
+  async triggerManual(taskName: TaskName): Promise<JobRecord> {
+    const job = await prisma.collectionJob.create({
+      data: {
+        taskName,
+        status: "pending",
+        trigger: "manual",
+        scheduledAt: new Date(),
+      },
+    });
+    const rec = toRecord(job);
+    this.enqueue(rec.id);
+    await this.runNext();
+    return rec;
+  }
+
+  async listJobs(filter?: { taskName?: TaskName; status?: JobStatus; limit?: number }): Promise<JobRecord[]> {
+    const jobs = await prisma.collectionJob.findMany({
+      where: {
+        taskName: filter?.taskName,
+        status: filter?.status,
+      },
+      orderBy: { id: "desc" },
+      take: filter?.limit ?? 50,
+    });
+    return jobs.map(toRecord);
+  }
+
+  async getJob(id: number): Promise<JobRecord | null> {
+    const job = await prisma.collectionJob.findUnique({ where: { id } });
+    return job ? toRecord(job) : null;
+  }
+
+  async getLogs(id: number, offset: number, limit: number): Promise<{ lines: string[]; total: number }> {
+    const job = await prisma.collectionJob.findUnique({ where: { id } });
+    if (!job) return { lines: [], total: 0 };
+    const dir = logDirFor(job.taskName as TaskName);
+    const file = path.join(REPO_ROOT, "data", dir, "_download.log");
+    let content: string;
+    try {
+      content = await fs.readFile(file, "utf-8");
+    } catch {
+      return { lines: [], total: 0 };
+    }
+    const allLines = content.split(/\r?\n/).filter(l => l.length > 0);
+    const slice = allLines.slice(offset, offset + limit);
+    return { lines: slice, total: allLines.length };
+  }
+
+  private enqueue(jobId: number): void {
+    if (!this.state.pendingQueue.includes(jobId)) {
+      this.state.pendingQueue.push(jobId);
+    }
+  }
+
+  private async runNext(): Promise<void> {
+    if (this.state.currentProc) return;
+    const nextId = this.state.pendingQueue.shift();
+    if (nextId === undefined) return;
+
+    const job = await prisma.collectionJob.findUnique({ where: { id: nextId } });
+    if (!job || job.status !== "pending") {
+      await this.runNext();
+      return;
+    }
+
+    this.state.currentJobId = nextId;
+    this.state.logBuffers.set(nextId, []);
+    await this.runOne(nextId, job.taskName as TaskName);
+  }
+
+  private async runOne(jobId: number, taskName: TaskName): Promise<void> {
+    const startedAt = new Date();
+    await prisma.collectionJob.update({
+      where: { id: jobId },
+      data: { status: "running", startedAt },
+    });
+
+    const { cmd, args } = buildCommand(taskName);
+    const proc = spawn(cmd, args, { cwd: REPO_ROOT, env: process.env });
+    this.state.currentProc = proc;
+
+    const buf = this.state.logBuffers.get(jobId) ?? [];
+
+    proc.stdout.on("data", (chunk: Buffer) => {
+      const text = chunk.toString("utf-8");
+      for (const line of text.split(/\r?\n/)) {
+        if (line.length === 0) continue;
+        buf.push(line);
+        if (buf.length > LOG_TAIL_MAX) buf.shift();
+      }
+    });
+
+    proc.stderr.on("data", (chunk: Buffer) => {
+      const text = chunk.toString("utf-8");
+      for (const line of text.split(/\r?\n/)) {
+        if (line.length === 0) continue;
+        buf.push(`[err] ${line}`);
+        if (buf.length > LOG_TAIL_MAX) buf.shift();
+      }
+    });
+
+    proc.on("exit", async (code) => {
+      this.state.currentProc = null;
+      this.state.currentJobId = null;
+      const finishedAt = new Date();
+      const ok = code === 0;
+      await prisma.collectionJob.update({
+        where: { id: jobId },
+        data: {
+          status: ok ? "done" : "failed",
+          finishedAt,
+          logTail: buf.join("\n"),
+          error: ok ? null : `exit ${code}`,
+        },
+      });
+      await this.runNext();
+    });
+
+    proc.on("error", async (err) => {
+      this.state.currentProc = null;
+      this.state.currentJobId = null;
+      await prisma.collectionJob.update({
+        where: { id: jobId },
+        data: {
+          status: "failed",
+          finishedAt: new Date(),
+          logTail: buf.join("\n"),
+          error: `spawn failed: ${err.message}`,
+        },
+      });
+      await this.runNext();
+    });
+  }
+}
+
+function toRecord(row: any): JobRecord {
+  return {
+    id: row.id,
+    taskName: row.taskName,
+    status: row.status,
+    trigger: row.trigger,
+    cron: row.cron,
+    scheduledAt: row.scheduledAt,
+    startedAt: row.startedAt,
+    finishedAt: row.finishedAt,
+    total: row.total,
+    done: row.done,
+    failed: row.failed,
+    error: row.error,
+    logTail: row.logTail ?? "",
+    createdAt: row.createdAt,
+  };
+}
+
+function logDirFor(taskName: TaskName): string {
+  if (taskName === "stock_list") return "";
+  if (taskName === "daily") return "daily";
+  if (taskName === "minute") return "minute_5m";
+  if (taskName === "adjust_factors") return "adjust_factors";
+  return "daily";
+}
+
+function buildCommand(taskName: TaskName): { cmd: string; args: string[] } {
+  if (taskName === "adjust_factors") {
+    return {
+      cmd: PYTHON_CMD,
+      args: ["scripts/fetch_adjust_factors.py"],  // requires --code arg, patched in Task 5 if needed
+    };
+  }
+  const scriptMap: Record<Exclude<TaskName, "adjust_factors">, string> = {
+    stock_list: "download_stock_list.py",
+    daily: "download_daily.py",
+    minute: "download_minute.py",
+  };
+  return { cmd: PYTHON_CMD, args: [scriptMap[taskName]] };
+}
