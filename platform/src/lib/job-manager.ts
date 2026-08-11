@@ -86,7 +86,8 @@ export class JobManager {
       data: { status: "failed", error: "stale recovery", finishedAt: new Date() },
     });
 
-    setInterval(() => { void this.tickScheduler(); }, 30_000);
+    const interval = setInterval(() => { void this.tickScheduler(); }, 30_000);
+    interval.unref();
 
     await this.runNext();
   }
@@ -142,7 +143,6 @@ export class JobManager {
   }
 
   async scheduleCron(taskName: TaskName, cron: CronExpression): Promise<JobRecord> {
-    cronParser.parse(cron);
     const next = cronParser.parse(cron).next().toDate();
     const job = await prisma.collectionJob.create({
       data: {
@@ -162,18 +162,45 @@ export class JobManager {
   }
 
   private async tickScheduler(): Promise<void> {
-    const now = new Date();
-    const due = await prisma.collectionJob.findMany({
-      where: {
-        status: "pending",
-        trigger: "scheduled",
-        scheduledAt: { lte: now },
-      },
-    });
-    for (const job of due) {
-      this.enqueue(job.id);
+    try {
+      const now = new Date();
+      const due = await prisma.collectionJob.findMany({
+        where: {
+          status: "pending",
+          trigger: "scheduled",
+          scheduledAt: { lte: now },
+        },
+      });
+      for (const job of due) {
+        this.enqueue(job.id);
+      }
+      await this.runNext();
+    } catch (err) {
+      console.error("tickScheduler error:", err);
     }
-    await this.runNext();
+  }
+
+  private async rescheduleIfCron(
+    taskName: TaskName,
+    originalTrigger?: TriggerKind,
+    originalCron?: string | null,
+  ): Promise<void> {
+    if (originalTrigger !== "scheduled" || !originalCron) return;
+    try {
+      const next = cronParser.parse(originalCron).next().toDate();
+      await prisma.collectionJob.create({
+        data: {
+          taskName,
+          status: "pending",
+          trigger: "scheduled",
+          cron: originalCron,
+          scheduledAt: next,
+          logTail: "",
+        },
+      });
+    } catch (err) {
+      console.error(`failed to reschedule cron ${originalCron}:`, err);
+    }
   }
 
   private enqueue(jobId: number): void {
@@ -249,23 +276,7 @@ export class JobManager {
         },
       });
 
-      if (originalTrigger === "scheduled" && originalCron) {
-        try {
-          const next = cronParser.parse(originalCron).next().toDate();
-          await prisma.collectionJob.create({
-            data: {
-              taskName,
-              status: "pending",
-              trigger: "scheduled",
-              cron: originalCron,
-              scheduledAt: next,
-              logTail: "",
-            },
-          });
-        } catch (err) {
-          console.error(`failed to reschedule cron ${originalCron}:`, err);
-        }
-      }
+      await this.rescheduleIfCron(taskName, originalTrigger, originalCron);
 
       await this.runNext();
     });
@@ -282,6 +293,7 @@ export class JobManager {
           error: `spawn failed: ${err.message}`,
         },
       });
+      await this.rescheduleIfCron(taskName, originalTrigger, originalCron);
       await this.runNext();
     });
   }
