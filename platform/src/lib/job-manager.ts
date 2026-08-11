@@ -2,10 +2,16 @@ import { spawn, ChildProcess } from "child_process";
 import path from "path";
 import { promises as fs } from "fs";
 import { prisma } from "@/lib/prisma";
+import cronParser from "cron-parser";
+// Note: cron-parser v5 uses `cronParser.parse(cron)` (not `parseExpression`).
+// v4 used `parseExpression` returning an iterator with `.next().toDate()`.
+// v5 returns a CronExpression object directly; call `.next().toDate()` on it.
+// The brief assumed v4 API.
 
 export type TaskName = "stock_list" | "daily" | "minute" | "adjust_factors";
 export type JobStatus = "pending" | "running" | "done" | "failed";
 export type TriggerKind = "manual" | "scheduled";
+type CronExpression = string;
 
 export interface JobRecord {
   id: number;
@@ -80,6 +86,8 @@ export class JobManager {
       data: { status: "failed", error: "stale recovery", finishedAt: new Date() },
     });
 
+    setInterval(() => { void this.tickScheduler(); }, 30_000);
+
     await this.runNext();
   }
 
@@ -99,11 +107,12 @@ export class JobManager {
     return rec;
   }
 
-  async listJobs(filter?: { taskName?: TaskName; status?: JobStatus; limit?: number }): Promise<JobRecord[]> {
+  async listJobs(filter?: { taskName?: TaskName; status?: JobStatus; trigger?: TriggerKind; limit?: number }): Promise<JobRecord[]> {
     const jobs = await prisma.collectionJob.findMany({
       where: {
         taskName: filter?.taskName,
         status: filter?.status,
+        trigger: filter?.trigger,
       },
       orderBy: { id: "desc" },
       take: filter?.limit ?? 50,
@@ -132,6 +141,41 @@ export class JobManager {
     return { lines: slice, total: allLines.length };
   }
 
+  async scheduleCron(taskName: TaskName, cron: CronExpression): Promise<JobRecord> {
+    cronParser.parse(cron);
+    const next = cronParser.parse(cron).next().toDate();
+    const job = await prisma.collectionJob.create({
+      data: {
+        taskName,
+        status: "pending",
+        trigger: "scheduled",
+        cron,
+        scheduledAt: next,
+        logTail: "",
+      },
+    });
+    return toRecord(job);
+  }
+
+  async cancelSchedule(id: number): Promise<void> {
+    await prisma.collectionJob.delete({ where: { id } });
+  }
+
+  private async tickScheduler(): Promise<void> {
+    const now = new Date();
+    const due = await prisma.collectionJob.findMany({
+      where: {
+        status: "pending",
+        trigger: "scheduled",
+        scheduledAt: { lte: now },
+      },
+    });
+    for (const job of due) {
+      this.enqueue(job.id);
+    }
+    await this.runNext();
+  }
+
   private enqueue(jobId: number): void {
     if (!this.state.pendingQueue.includes(jobId)) {
       this.state.pendingQueue.push(jobId);
@@ -151,10 +195,15 @@ export class JobManager {
 
     this.state.currentJobId = nextId;
     this.state.logBuffers.set(nextId, []);
-    await this.runOne(nextId, job.taskName as TaskName);
+    await this.runOne(nextId, job.taskName as TaskName, job.trigger as TriggerKind, job.cron);
   }
 
-  private async runOne(jobId: number, taskName: TaskName): Promise<void> {
+  private async runOne(
+    jobId: number,
+    taskName: TaskName,
+    originalTrigger?: TriggerKind,
+    originalCron?: string | null,
+  ): Promise<void> {
     const startedAt = new Date();
     await prisma.collectionJob.update({
       where: { id: jobId },
@@ -199,6 +248,25 @@ export class JobManager {
           error: ok ? null : `exit ${code}`,
         },
       });
+
+      if (originalTrigger === "scheduled" && originalCron) {
+        try {
+          const next = cronParser.parse(originalCron).next().toDate();
+          await prisma.collectionJob.create({
+            data: {
+              taskName,
+              status: "pending",
+              trigger: "scheduled",
+              cron: originalCron,
+              scheduledAt: next,
+              logTail: "",
+            },
+          });
+        } catch (err) {
+          console.error(`failed to reschedule cron ${originalCron}:`, err);
+        }
+      }
+
       await this.runNext();
     });
 
