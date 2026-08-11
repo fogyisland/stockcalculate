@@ -66,6 +66,53 @@ export interface ProgressInfo {
   sample: string[];
 }
 
+/**
+ * Filter shape for the Phase 5 screener. Each range field is `[min?, max?]`
+ * with either side omitted meaning "unbounded on that side". Numeric ranges
+ * use `undefined` (not `null`) to indicate "no constraint" so the SQL builder
+ * can skip them cleanly.
+ */
+export interface ScreenFilter {
+  market?: "SH" | "SZ" | "BJ";
+  industries?: string[];
+  status?: string;
+  lastClose?: [number?, number?];
+  lastPe?: [number?, number?];
+  lastPb?: [number?, number?];
+  lastTurn?: [number?, number?];
+  isSt?: 0 | 1;
+  avgVolumeN?: [number?, number?];
+  changePctN?: [number?, number?];
+  excludeLimit?: boolean;
+  nameSearch?: string;
+}
+
+export interface SortSpec {
+  field:
+    | "code"
+    | "last_close"
+    | "last_pe"
+    | "last_pb"
+    | "last_turn"
+    | "avg_volume"
+    | "change_pct_20d";
+  dir: "ASC" | "DESC";
+}
+
+export interface ScreenRow {
+  code: string;
+  name: string;
+  market: string;
+  industry: string | null;
+  last_close: number | null;
+  last_pe: number | null;
+  last_pb: number | null;
+  last_turn: number | null;
+  avg_volume: number | null;
+  change_pct_20d: number | null;
+  is_st: number | null;
+}
+
 interface DataServiceInternal {
   instance: DuckDBInstance;
   conn: any;
@@ -404,6 +451,176 @@ export class DataService {
       volume: Number(r.volume),
       amount: Number(r.amount)
     }));
+  }
+
+  /**
+   * Phase 5 screener query. Joins stock_list against per-code aggregates
+   * derived from `data/daily/[0-9]*.parquet`. Returns `{ total, items }` where
+   * `total` is computed via `COUNT(*) OVER ()` so we don't run a second query.
+   *
+   * All user-supplied values are bound via `$N` placeholders. The only string
+   * interpolation is the glob path (constructed by us from DATA_DIR, not user
+   * input) and the whitelisted sort field/direction.
+   */
+  async searchStocks(
+    filter: ScreenFilter,
+    sort: SortSpec,
+    page: number,
+    pageSize: number
+  ): Promise<{ total: number; items: ScreenRow[] }> {
+    await this.ensureReady();
+    const { conn } = this.state!;
+
+    // Whitelist sort field + direction; DuckDB does not parameterize column
+    // names so we have to interpolate, but only from a fixed allowlist.
+    const SORT_FIELD_MAP: Record<SortSpec["field"], string> = {
+      code: "s.code",
+      last_close: "l.last_close",
+      last_pe: "l.last_pe",
+      last_pb: "l.last_pb",
+      last_turn: "l.last_turn",
+      avg_volume: "w.avg_volume",
+      change_pct_20d: "w.change_pct_20d"
+    };
+    const sortField = SORT_FIELD_MAP[sort.field];
+    if (!sortField) throw new Error(`invalid sort field: ${sort.field}`);
+    const sortDir = sort.dir === "DESC" ? "DESC" : "ASC";
+
+    // Glob relative to platform cwd (`E:/ToolDevelop/Stock/platform`).
+    // `[0-9]*.parquet` matches every daily code file but skips `_progress.parquet`,
+    // which lives in the same directory and has a different schema.
+    const dailyGlob = "../data/daily/[0-9]*.parquet";
+    const stockListPath = "../data/stock_list.parquet";
+
+    const conditions: string[] = [];
+    const params: any[] = [];
+
+    if (filter.market) {
+      // stock_list.market stores Chinese names; match the canonical form too.
+      conditions.push(
+        `s.market IN ($${params.length + 1}, $${params.length + 2})`
+      );
+      params.push(filter.market, this.toRawMarket(filter.market));
+    }
+    if (filter.industries && filter.industries.length > 0) {
+      const placeholders = filter.industries
+        .map((_, i) => `$${params.length + 1 + i}`)
+        .join(", ");
+      conditions.push(`s.industry IN (${placeholders})`);
+      params.push(...filter.industries);
+    }
+    if (filter.status) {
+      conditions.push(`s.status = $${params.length + 1}`);
+      params.push(filter.status);
+    }
+    if (filter.nameSearch && filter.nameSearch.trim() !== "") {
+      conditions.push(`s.name LIKE $${params.length + 1}`);
+      params.push(`%${filter.nameSearch.trim()}%`);
+    }
+    if (filter.isSt !== undefined) {
+      conditions.push(`l.last_st = $${params.length + 1}`);
+      params.push(filter.isSt);
+    }
+    if (filter.excludeLimit === true) {
+      // 一字板 = high == low on the latest bar (open/close pinned to the same value).
+      // Excluding the high==low pair removes the no-trade range rows.
+      conditions.push(`l.last_high <> l.last_low`);
+    }
+
+    // Range helper: emits BETWEEN when both bounds present, otherwise
+    // half-open comparison. If the range is undefined or both bounds are
+    // undefined, no constraint is added.
+    const addRange = (col: string, range: [number?, number?] | undefined) => {
+      if (!range) return;
+      const [lo, hi] = range;
+      if (lo !== undefined && hi !== undefined) {
+        conditions.push(`${col} BETWEEN $${params.length + 1} AND $${params.length + 2}`);
+        params.push(lo, hi);
+      } else if (lo !== undefined) {
+        conditions.push(`${col} >= $${params.length + 1}`);
+        params.push(lo);
+      } else if (hi !== undefined) {
+        conditions.push(`${col} <= $${params.length + 1}`);
+        params.push(hi);
+      }
+    };
+    addRange("l.last_close", filter.lastClose);
+    addRange("l.last_pe", filter.lastPe);
+    addRange("l.last_pb", filter.lastPb);
+    addRange("l.last_turn", filter.lastTurn);
+    addRange("w.avg_volume", filter.avgVolumeN);
+    addRange("w.change_pct_20d", filter.changePctN);
+
+    const where = `WHERE 1=1` + (conditions.length ? ` AND ${conditions.join(" AND ")}` : "");
+    const offset = (page - 1) * pageSize;
+
+    const limitParam = params.length + 1;
+    const offsetParam = params.length + 2;
+    params.push(pageSize, offset);
+
+    // JOIN key: daily code is `sh.600000` etc.; strip the `<prefix>.` to align
+    // with stock_list's bare 6-digit codes. `regexp_replace` keeps us off the
+    // brittle `REPLACE(..., '.', '')` path (which would leave the letters).
+    const sql = `
+      WITH latest AS (
+        SELECT code,
+          FIRST(close ORDER BY date DESC) AS last_close,
+          FIRST(high  ORDER BY date DESC) AS last_high,
+          FIRST(low   ORDER BY date DESC) AS last_low,
+          FIRST(peTTM ORDER BY date DESC) AS last_pe,
+          FIRST(pbMRQ ORDER BY date DESC) AS last_pb,
+          FIRST(turn  ORDER BY date DESC) AS last_turn,
+          FIRST(isST  ORDER BY date DESC) AS last_st
+        FROM read_parquet('${dailyGlob}')
+        GROUP BY code
+      ),
+      window_20d AS (
+        SELECT code,
+          AVG(volume) AS avg_volume,
+          FIRST(close ORDER BY date DESC) / NULLIF(FIRST(close ORDER BY date ASC), 0) - 1
+            AS change_pct_20d
+        FROM read_parquet('${dailyGlob}')
+        WHERE date >= (SELECT MAX(date) FROM read_parquet('${dailyGlob}')) - INTERVAL '20 days'
+        GROUP BY code
+      )
+      SELECT
+        s.code, s.name, s.market, s.industry,
+        l.last_close, l.last_pe, l.last_pb, l.last_turn,
+        w.avg_volume, w.change_pct_20d,
+        l.last_st AS is_st,
+        COUNT(*) OVER () AS total_count
+      FROM read_parquet('${stockListPath}') s
+      LEFT JOIN latest    l ON regexp_replace(l.code, '^[a-z]+\\.', '') = s.code
+      LEFT JOIN window_20d w ON regexp_replace(w.code, '^[a-z]+\\.', '') = s.code
+      ${where}
+      ORDER BY ${sortField} ${sortDir} NULLS LAST, s.code ${sortDir}
+      LIMIT $${limitParam} OFFSET $${offsetParam}
+    `;
+
+    const reader = await conn.runAndReadAll(sql, params);
+    const rows = reader.getRowObjects() as any[];
+
+    // COUNT(*) OVER () returns the same value on every row. When the result
+    // is empty the window function has no row to attach to, so total is 0 —
+    // callers can treat that as "no matches" and the next page-load will
+    // refresh anyway.
+    const total = rows.length > 0 ? Number(rows[0].total_count) : 0;
+
+    const items: ScreenRow[] = rows.map(r => ({
+      code: String(r.code),
+      name: String(r.name),
+      market: this.normalizeMarket(r.market),
+      industry: r.industry == null ? null : String(r.industry),
+      last_close: r.last_close == null ? null : Number(r.last_close),
+      last_pe: r.last_pe == null ? null : Number(r.last_pe),
+      last_pb: r.last_pb == null ? null : Number(r.last_pb),
+      last_turn: r.last_turn == null ? null : Number(r.last_turn),
+      avg_volume: r.avg_volume == null ? null : Number(r.avg_volume),
+      change_pct_20d: r.change_pct_20d == null ? null : Number(r.change_pct_20d),
+      is_st: r.is_st == null ? null : Number(r.is_st)
+    }));
+
+    return { total, items };
   }
 
   async getProgress(dir: ProgressDir): Promise<ProgressInfo> {
