@@ -8,7 +8,7 @@ import { CronExpressionParser } from "cron-parser";
 // `parse` lives on the `CronExpressionParser` class — use the named import.
 // Returns a CronExpression; call `.next().toDate()` for the next fire time.
 
-export type TaskName = "stock_list" | "daily" | "minute" | "adjust_factors";
+export type TaskName = "stock_list" | "daily" | "minute" | "adjust_factors" | "report";
 export type JobStatus = "pending" | "running" | "done" | "failed";
 export type TriggerKind = "manual" | "scheduled";
 type CronExpression = string;
@@ -28,6 +28,10 @@ export interface JobRecord {
   error: string | null;
   logTail: string;
   createdAt: Date;
+  params: unknown | null;
+  artifactPath: string | null;
+  artifactSize: number | null;
+  artifactMime: string | null;
 }
 
 const REPO_ROOT = path.resolve(process.cwd(), "..");
@@ -92,7 +96,7 @@ export class JobManager {
     await this.runNext();
   }
 
-  async triggerManual(taskName: TaskName): Promise<JobRecord> {
+  async triggerManual(taskName: TaskName, params?: unknown): Promise<JobRecord> {
     const job = await prisma.collectionJob.create({
       data: {
         taskName,
@@ -100,6 +104,7 @@ export class JobManager {
         trigger: "manual",
         scheduledAt: new Date(),
         logTail: "",
+        params: params === undefined ? null : (params as any),
       },
     });
     const rec = toRecord(job);
@@ -142,7 +147,7 @@ export class JobManager {
     return { lines: slice, total: allLines.length };
   }
 
-  async scheduleCron(taskName: TaskName, cron: CronExpression): Promise<JobRecord> {
+  async scheduleCron(taskName: TaskName, cron: CronExpression, params?: unknown): Promise<JobRecord> {
     const next = CronExpressionParser.parse(cron).next().toDate();
     const job = await prisma.collectionJob.create({
       data: {
@@ -152,6 +157,7 @@ export class JobManager {
         cron,
         scheduledAt: next,
         logTail: "",
+        params: params === undefined ? null : (params as any),
       },
     });
     return toRecord(job);
@@ -222,7 +228,13 @@ export class JobManager {
 
     this.state.currentJobId = nextId;
     this.state.logBuffers.set(nextId, []);
-    await this.runOne(nextId, job.taskName as TaskName, job.trigger as TriggerKind, job.cron);
+    await this.runOne(
+      nextId,
+      job.taskName as TaskName,
+      job.trigger as TriggerKind,
+      job.cron,
+      job.params,
+    );
   }
 
   private async runOne(
@@ -230,6 +242,7 @@ export class JobManager {
     taskName: TaskName,
     originalTrigger?: TriggerKind,
     originalCron?: string | null,
+    originalParams?: unknown,
   ): Promise<void> {
     const startedAt = new Date();
     await prisma.collectionJob.update({
@@ -237,7 +250,7 @@ export class JobManager {
       data: { status: "running", startedAt },
     });
 
-    const { cmd, args } = buildCommand(taskName);
+    const { cmd, args } = buildCommand(taskName, { jobId, params: originalParams });
     const proc = spawn(cmd, args, { cwd: REPO_ROOT, env: process.env });
     this.state.currentProc = proc;
 
@@ -265,14 +278,40 @@ export class JobManager {
       this.state.currentProc = null;
       this.state.currentJobId = null;
       const finishedAt = new Date();
-      const ok = code === 0;
+
+      // ARTIFACT_PATH 解析 (仅 taskName=report 关心)
+      let artifactPath: string | null = null;
+      let artifactSize: number | null = null;
+      let artifactMime: string | null = null;
+      const allLog = buf.join("\n");
+      if (taskName === "report") {
+        const m = allLog.match(/ARTIFACT_PATH=([^\s]+)/m);
+        if (m) {
+          artifactPath = m[1];
+          try {
+            const stat = await fs.stat(artifactPath);
+            artifactSize = stat.size;
+            const ext = path.extname(artifactPath).slice(1).toLowerCase();
+            artifactMime = ext === "pdf" ? "application/pdf"
+                         : ext === "xlsx" ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                         : "text/csv; charset=utf-8";
+          } catch {
+            // artifactPath 文件不存在 → 视为部分失败
+          }
+        }
+      }
+
+      const ok = code === 0 && (taskName !== "report" || artifactPath !== null);
       await prisma.collectionJob.update({
         where: { id: jobId },
         data: {
           status: ok ? "done" : "failed",
           finishedAt,
-          logTail: buf.join("\n").slice(-8000),
-          error: ok ? null : `exit ${code}`,
+          logTail: allLog.slice(-8000),
+          error: ok ? null : (artifactPath === null && taskName === "report" ? "ARTIFACT_PATH not emitted" : `exit ${code}`),
+          artifactPath,
+          artifactSize,
+          artifactMime,
         },
       });
 
@@ -315,6 +354,10 @@ function toRecord(row: any): JobRecord {
     error: row.error,
     logTail: row.logTail ?? "",
     createdAt: row.createdAt,
+    params: row.params,
+    artifactPath: row.artifactPath,
+    artifactSize: row.artifactSize,
+    artifactMime: row.artifactMime,
   };
 }
 
@@ -323,17 +366,35 @@ function logDirFor(taskName: TaskName): string {
   if (taskName === "daily") return "daily";
   if (taskName === "minute") return "minute_5m";
   if (taskName === "adjust_factors") return "adjust_factors";
+  if (taskName === "report") return "reports";
   return "daily";
 }
 
-function buildCommand(taskName: TaskName): { cmd: string; args: string[] } {
+function buildCommand(
+  taskName: TaskName,
+  ctx?: { jobId?: number; params?: unknown },
+): { cmd: string; args: string[] } {
+  if (taskName === "report") {
+    if (ctx?.jobId === undefined) {
+      throw new Error("buildCommand('report') requires ctx.jobId");
+    }
+    const json = JSON.stringify(ctx.params ?? {});
+    return {
+      cmd: PYTHON_CMD,
+      args: [
+        path.join(REPO_ROOT, "scripts", "generate_report.py"),
+        "--job-id", String(ctx.jobId),
+        "--params", json,
+      ],
+    };
+  }
   if (taskName === "adjust_factors") {
     // Batch driver: no args = process every stock that has a daily parquet.
     // The single-stock scripts/fetch_adjust_factors.py requires --code and
     // cannot be invoked from here.
     return { cmd: PYTHON_CMD, args: ["scripts/batch_fetch_adjust_factors.py"] };
   }
-  const scriptMap: Record<Exclude<TaskName, "adjust_factors">, string> = {
+  const scriptMap: Record<Exclude<TaskName, "adjust_factors" | "report">, string> = {
     stock_list: "download_stock_list.py",
     daily: "download_daily.py",
     minute: "download_minute.py",
