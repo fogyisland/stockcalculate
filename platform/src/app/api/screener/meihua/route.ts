@@ -109,14 +109,15 @@ export async function POST(req: NextRequest) {
         industry,
         element,
         score,
+        stockTotal: stocks.length,
         stocks: pickTopStocks(stocks, 5),
       });
     }
 
-    // Sort industries by score DESC, then by stock count DESC.
+    // Sort industries by score DESC, then by total stock count DESC.
     candidates.sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
-      return b.stocks.length - a.stocks.length;
+      return b.stockTotal - a.stockTotal;
     });
 
     return NextResponse.json({

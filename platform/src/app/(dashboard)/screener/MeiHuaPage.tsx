@@ -54,6 +54,7 @@ interface Candidate {
   industry: string;
   element: Element;
   score: number;
+  stockTotal: number;
   stocks: StockRow[];
 }
 
@@ -115,6 +116,7 @@ export function MeiHuaPage() {
 
   const fetchResult = async (input: string) => {
     if (input.trim() === "") {
+      reqIdRef.current += 1; // invalidate any in-flight request
       setResult(null);
       setError(null);
       setLoading(false);
@@ -214,7 +216,7 @@ export function MeiHuaPage() {
       key: "stockCount",
       width: 90,
       align: "right",
-      render: (_v, record) => record.stocks.length,
+      render: (_v, record) => record.stockTotal,
     },
   ];
 
