@@ -32,7 +32,7 @@ Phase 10c 修复这两项。3 个 follow-up（#108/.xlsx 孤儿、#111/screener 
 - **GC-7 不引入新依赖。** 仅使用现有 `@/lib/auth`、`@/lib/job-manager`、`@/lib/prisma`。
 - **GC-8 不修改 Python 脚本**（Phase 10c 仅修 Node/TS 部分）。
 - **GC-9 不修改 Prisma schema。**
-- **GC-10 不修改其他 phase 的代码**（Phase 5/8/10a 路由不被动到）。若不可避免（例如 auth.ts 改动影响其他路由），仅做最小必要改动并在 plan 中标注。
+- **GC-10 不修改其他 phase 的代码**（Phase 5/8/10a 路由不被动到）。例外：`middleware.ts` 是 401 响应的发出点，必须改为返回 `{ error, code }` shape 以保持 GC-1 一致性。改动仅 1 行。
 
 ---
 
@@ -158,7 +158,7 @@ export async function requirePermission(code: string) {
 
 **目标行为：**
 ```typescript
-import { ForbiddenError } from "./api-error";
+import { UnauthorizedError, ForbiddenError } from "./api-error";
 
 export async function requirePermission(code: string) {
   const user = await getCurrentUser();
@@ -170,6 +170,16 @@ export async function requirePermission(code: string) {
 **不修改** `getCurrentUser`（Phase 1/10a 共享）。未登录分支已被 `middleware.ts` 拦截返回 401，理论上 `UnauthorizedError` 路径不触发，但保留以防御 middleware 漏配。
 
 **签名不变**：`Promise<void>`，调用方代码无需改。
+
+### `middleware.ts` 同步修改（1 行）
+
+当前 `platform/src/middleware.ts:19` 返回 `{ error: "unauthorized" }`，缺 `code` 字段，违反 GC-1。改为：
+
+```typescript
+return NextResponse.json({ error: "unauthorized", code: "unauthorized" }, { status: 401 });
+```
+
+这是为保持所有 401 响应 shape 一致所必需。Phase 8 路由（未包装 apiHandler）也走 middleware，未登录时仍 401 shape 一致。
 
 ### 受影响范围
 
@@ -261,7 +271,7 @@ export async function register() {
 | 2 | viewer 调 `POST /api/admin/reports/[id]/run` | 403 同上 | curl |
 | 3 | viewer 调 `GET /api/admin/reports` | 403 同上 | curl |
 | 4 | viewer 调 `GET /api/reports` | 200 (有 `report:export` 权限) | curl |
-| 5 | 未登录 调 `GET /api/reports` | 401 (middleware 拦截) | curl 无 cookie |
+| 5 | 未登录 调 `GET /api/reports` | 401 `{error:"unauthorized",code:"unauthorized"}` (middleware 拦截) | curl 无 cookie |
 | 6 | admin 正常路径 | 200 + 正确响应 | curl |
 | 7 | 未知异常 → 抛 Error | 500 `{error:"internal",code:"internal"}` | 临时 throw 测试（plan 中说明） |
 | 8 | 启动 dev server | console 出现 `[instrumentation] JobManager.start() registered at boot` | 启动日志 |
@@ -279,9 +289,10 @@ export async function register() {
 - `platform/src/lib/api-error.ts` (~50 行)
 - `platform/src/instrumentation.ts` (~10 行)
 
-### 修改（10 个）
+### 修改（11 个）
 
 - `platform/src/lib/auth.ts` (requirePermission 改抛 typed errors, 5 行内)
+- `platform/src/middleware.ts` (401 响应加 `code: "unauthorized"` 字段, 1 行)
 - 9 个 Phase 10b route 文件 (export 改 wrapped const, 每文件 1-3 行)
 
 ### 不修改
