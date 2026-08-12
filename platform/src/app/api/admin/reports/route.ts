@@ -4,10 +4,11 @@ import { requirePermission } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { REPORT_TYPES } from "@/lib/report-types";
 import { validateReportParams } from "@/lib/report-params";
+import { apiHandler } from "@/lib/api-error";
 
 export const runtime = "nodejs";
 
-export async function GET(req: NextRequest) {
+export const GET = apiHandler(async (req: NextRequest) => {
   await requirePermission("report:config");
   const url = new URL(req.url);
   const type = url.searchParams.get("type");
@@ -28,9 +29,9 @@ export async function GET(req: NextRequest) {
     jobs: jobs.map(j => toSummary(j)),
     total,
   });
-}
+});
 
-export async function POST(req: NextRequest) {
+export const POST = apiHandler(async (req: NextRequest) => {
   await requirePermission("report:config");
   const body = (await req.json().catch(() => null)) as {
     type?: string;
@@ -96,7 +97,7 @@ export async function POST(req: NextRequest) {
   });
 
   return NextResponse.json({ job: toRecord(job) }, { status: 201 });
-}
+});
 
 function toRecord(row: any) {
   return {

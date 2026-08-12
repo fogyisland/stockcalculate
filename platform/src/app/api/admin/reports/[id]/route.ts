@@ -5,10 +5,11 @@ import { requirePermission } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { REPORT_TYPES } from "@/lib/report-types";
 import { validateReportParams } from "@/lib/report-params";
+import { apiHandler } from "@/lib/api-error";
 
 export const runtime = "nodejs";
 
-export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export const GET = apiHandler<{ id: string }>(async (_req, { params }) => {
   await requirePermission("report:config");
   const { id: idStr } = await params;
   const id = parseInt(idStr, 10);
@@ -20,9 +21,9 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     return NextResponse.json({ error: "not found" }, { status: 404 });
   }
   return NextResponse.json({ job: toRecord(job) });
-}
+});
 
-export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export const PATCH = apiHandler<{ id: string }>(async (req, { params }) => {
   await requirePermission("report:config");
   const { id: idStr } = await params;
   const id = parseInt(idStr, 10);
@@ -87,9 +88,9 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 
   const updated = await prisma.collectionJob.update({ where: { id }, data });
   return NextResponse.json({ job: toRecord(updated) });
-}
+});
 
-export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export const DELETE = apiHandler<{ id: string }>(async (_req, { params }) => {
   await requirePermission("report:config");
   const { id: idStr } = await params;
   const id = parseInt(idStr, 10);
@@ -116,7 +117,7 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
 
   await prisma.collectionJob.delete({ where: { id } });
   return NextResponse.json({ deleted: true });
-}
+});
 
 function toRecord(row: any) {
   return {

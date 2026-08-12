@@ -2,10 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { JobManager } from "@/lib/job-manager";
+import { apiHandler } from "@/lib/api-error";
 
 export const runtime = "nodejs";
 
-export async function POST(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export const POST = apiHandler<{ id: string }>(async (_req, { params }) => {
   await requirePermission("report:config");
   const { id: idStr } = await params;
   const id = parseInt(idStr, 10);
@@ -24,4 +25,4 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   // 复制 params 到新 job, 触发
   const triggered = await JobManager.getInstance().triggerManual("report", job.params ?? undefined);
   return NextResponse.json({ job: triggered });
-}
+});
