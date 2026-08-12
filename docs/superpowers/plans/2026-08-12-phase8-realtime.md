@@ -300,9 +300,26 @@ class QuoteDaemon:
     # ── akshare polling ──────────────────────────────────────────────────
 
     async def _poll_once(self) -> dict[str, dict]:
-        """Fetch akshare spot, filter to subscribed codes, return {code: Quote}."""
+        """Fetch akshare spot, filter to subscribed codes, return {code: Quote}.
+
+        Retries up to 3 times on akshare failure (1s between attempts). After
+        3 failures, raises and lets poll_loop skip this tick.
+        """
         loop = asyncio.get_running_loop()
-        df = await loop.run_in_executor(None, ak.stock_zh_a_spot_em)
+        last_err: Exception | None = None
+        df: pd.DataFrame | None = None
+        for attempt in range(3):
+            try:
+                df = await loop.run_in_executor(None, ak.stock_zh_a_spot_em)
+                break
+            except Exception as e:
+                last_err = e
+                log.warning("akshare poll attempt %d/3 failed: %s", attempt + 1, e)
+                if attempt < 2:
+                    await asyncio.sleep(1.0)
+        if df is None:
+            raise RuntimeError(f"akshare failed after 3 attempts: {last_err}")
+
         # Map Chinese column names to wire field names
         df = df.rename(columns=AKSHARE_COL_MAP)
         # Keep only needed columns that exist
@@ -386,9 +403,12 @@ class QuoteDaemon:
                 if not isinstance(codes, list):
                     await ws.send(json.dumps({"type": "error", "message": "codes must be list"}))
                     continue
-                if action == "subscribe":
+                if action == "set":
+                    # Replace the entire subscription set (used by Node bridge for sync)
+                    self.subscriptions = {str(c) for c in codes}
+                elif action in ("add", "subscribe"):
                     self.add(codes)
-                elif action == "unsubscribe":
+                elif action in ("remove", "unsubscribe"):
                     self.remove(codes)
                 else:
                     await ws.send(json.dumps({"type": "error", "message": f"unknown action: {action}"}))
@@ -604,6 +624,11 @@ import type { ClientMessage, ServerMessage } from "./types";
 
 const PORT = Number(process.env.REALTIME_PORT ?? 9002);
 
+const log = {
+  info: (msg: string) => console.log(`[realtime] ${msg}`),
+  warn: (msg: string) => console.warn(`[realtime] ${msg}`),
+};
+
 interface AuthedSocket extends WebSocket {
   userId: number;
   username: string;
@@ -692,10 +717,6 @@ async function main(): Promise<void> {
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
 }
-
-const log = {
-  info: (msg: string) => console.log(`[realtime] ${msg}`),
-};
 
 main().catch((e) => {
   console.error("[realtime] fatal:", e);
@@ -823,19 +844,28 @@ export function nowShanghaiMs(): number {
  * notifies subscribers when that union changes.
  */
 import type { WebSocket } from "ws";
-import type { Quote } from "./types";
+import type { ServerMessage, Quote } from "./types";
 
 type UpdateHandler = (quotes: Record<string, Quote>) => void;
+type UnionChangeHandler = (union: Set<string>) => void;
 
 export class SubscriptionManager {
   private perClient = new Map<WebSocket, Set<string>>();
   private union = new Set<string>();
   private updateHandlers: UpdateHandler[] = [];
+  private unionChangeHandlers: UnionChangeHandler[] = [];
   /** Last received quotes per code, used to send snapshot to new clients. */
   private lastQuotes = new Map<string, Quote>();
 
   onUpdate(h: UpdateHandler): void {
     this.updateHandlers.push(h);
+  }
+
+  /** Called whenever the global union of subscriptions changes (after addClient,
+   * removeClient, subscribe, unsubscribe). Handlers should not mutate the
+   * SubscriptionManager state synchronously. */
+  onUnionChange(h: UnionChangeHandler): void {
+    this.unionChangeHandlers.push(h);
   }
 
   setLastQuotes(quotes: Record<string, Quote>): void {
@@ -869,11 +899,39 @@ export class SubscriptionManager {
     this.recomputeUnion();
   }
 
+  /** For each client, compute the subset of `quotes` that client is interested
+   * in and call `send(ws, { type: "update", quotes: filtered })` if non-empty. */
+  forEachClientInterest(
+    quotes: Record<string, Quote>,
+    send: (ws: WebSocket, msg: ServerMessage) => void,
+  ): void {
+    for (const [ws, codes] of this.perClient) {
+      const filtered: Record<string, Quote> = {};
+      for (const code of Object.keys(quotes)) {
+        if (codes.has(code)) filtered[code] = quotes[code];
+      }
+      if (Object.keys(filtered).length > 0) {
+        send(ws, { type: "update", quotes: filtered });
+      }
+    }
+  }
+
   snapshotForClient(ws: WebSocket): Record<string, Quote> {
     const set = this.perClient.get(ws);
     if (!set) return {};
     const out: Record<string, Quote> = {};
     for (const code of set) {
+      const q = this.lastQuotes.get(code);
+      if (q) out[code] = q;
+    }
+    return out;
+  }
+
+  /** Cached snapshot for an arbitrary set of codes (used by the HTTP /snapshot
+   * endpoint). Returns only codes that have at least one cached quote. */
+  snapshotForCodes(codes: string[]): Record<string, Quote> {
+    const out: Record<string, Quote> = {};
+    for (const code of codes) {
       const q = this.lastQuotes.get(code);
       if (q) out[code] = q;
     }
@@ -890,6 +948,7 @@ export class SubscriptionManager {
       for (const c of set) next.add(c);
     }
     this.union = next;
+    for (const h of this.unionChangeHandlers) h(this.union);
   }
 }
 ```
@@ -1056,42 +1115,17 @@ async function main(): Promise<void> {
   bridge.onQuote((msg) => {
     if (msg.type === "update") {
       subs.setLastQuotes(msg.quotes);
-      // Fan out to clients that have any of the updated codes
-      for (const [ws, codes] of subs["perClient"]) {
-        const filtered: Record<string, Quote> = {};
-        for (const code of Object.keys(msg.quotes)) {
-          if (codes.has(code)) filtered[code] = msg.quotes[code];
-        }
-        if (Object.keys(filtered).length > 0) {
-          send(ws, { type: "update", quotes: filtered });
-        }
-      }
+      subs.forEachClientInterest(msg.quotes, send);
     }
   });
 
   bridge.start();
 
-  // Sync subscription union to Python every time it changes
-  const originalAdd = subs.addClient.bind(subs);
-  subs.addClient = ((ws: WebSocket) => {
-    originalAdd(ws);
-    bridge.setSubscriptions(subs.getUnion());
-  }) as typeof subs.addClient;
-  const originalRemove = subs.removeClient.bind(subs);
-  subs.removeClient = ((ws: WebSocket) => {
-    originalRemove(ws);
-    bridge.setSubscriptions(subs.getUnion());
-  }) as typeof subs.removeClient;
-  const origSub = subs.subscribe.bind(subs);
-  subs.subscribe = ((ws: WebSocket, codes: string[]) => {
-    origSub(ws, codes);
-    bridge.setSubscriptions(subs.getUnion());
-  }) as typeof subs.subscribe;
-  const origUnsub = subs.unsubscribe.bind(subs);
-  subs.unsubscribe = ((ws: WebSocket, codes: string[]) => {
-    origUnsub(ws, codes);
-    bridge.setSubscriptions(subs.getUnion());
-  }) as typeof subs.unsubscribe;
+  // Whenever the global union of subscriptions changes, push it to the
+  // Python daemon so it knows which codes to poll.
+  subs.onUnionChange((union) => {
+    bridge.setSubscriptions(union);
+  });
 
   const httpServer = http.createServer((req, res) => {
     if (req.url === "/healthz") {
@@ -1183,36 +1217,7 @@ main().catch((e) => {
 cd platform && npx tsc --noEmit
 ```
 
-预期：exit 0。如果 `subs["perClient"]` 私有字段报错，加 `export` 或改用 friend pattern 或在 SubscriptionManager 加一个 `forEachClient` 方法。
-
-实际更干净的做法：把 fan-out 逻辑搬到 SubscriptionManager 内部。在 `subscription-manager.ts` 加：
-
-```typescript
-  forEachClientInterest(quotes: Record<string, Quote>, send: (ws: WebSocket, msg: ServerMessage) => void): void {
-    for (const [ws, codes] of this.perClient) {
-      const filtered: Record<string, Quote> = {};
-      for (const code of Object.keys(quotes)) {
-        if (codes.has(code)) filtered[code] = quotes[code];
-      }
-      if (Object.keys(filtered).length > 0) {
-        send(ws, { type: "update", quotes: filtered });
-      }
-    }
-  }
-```
-
-然后 server.ts 里：
-
-```typescript
-bridge.onQuote((msg) => {
-  if (msg.type === "update") {
-    subs.setLastQuotes(msg.quotes);
-    subs.forEachClientInterest(msg.quotes, send);
-  }
-});
-```
-
-需要 `import type { ServerMessage }` 在 subscription-manager.ts 加。
+预期：exit 0。
 
 - [ ] **Step 7: 启动 3 个进程 + 测**
 
@@ -1272,7 +1277,9 @@ git commit -m "feat(realtime): subscription manager + Python bridge + fan-out"
 - Create: `platform/src/app/api/realtime/watchlist/[code]/route.ts`
 - Create: `platform/src/app/api/realtime/snapshot/route.ts`
 - Create: `platform/src/app/api/realtime/default-list/route.ts`
+- Create: `platform/src/app/api/stocks/search/route.ts` (lightweight search for the realtime add-stock Modal; `dataService.listStocks` is too heavy)
 - Create: `platform/src/lib/realtime-constants.ts`
+- Modify: `platform/src/lib/data-service.ts` (add `getTopByAmount(n: number): Promise<string[]>` using DuckDB CTE) — this is a Phase 2 file but the addition is purely additive (new method, no changes to existing API).
 
 **Interfaces:**
 - Consumes: `@/lib/auth`, `@/lib/prisma`, `dataService` from Phase 2, `MAX_WATCHLIST_SIZE`
@@ -1281,7 +1288,8 @@ git commit -m "feat(realtime): subscription manager + Python bridge + fan-out"
   - `POST /api/realtime/watchlist` body `{ code: string }` → `{ codes: string[] }` (updated list)
   - `DELETE /api/realtime/watchlist/:code` → `{ codes: string[] }`
   - `GET /api/realtime/snapshot?codes=a,b,c` → `{ quotes: Record<string, Quote> }` (从 Node WS bridge 转发或本地计算)
-  - `GET /api/realtime/default-list` → `{ codes: string[] }` (Top 30 by 成交额)
+  - `GET /api/realtime/default-list` → `{ codes: string[] }` (Top 30 by 最新交易日 成交额)
+  - `GET /api/stocks/search?q=xxx&limit=20` → `{ items: Array<{ code, name, market }> }` (lightweight LIKE search for add-stock Modal)
 
 - [ ] **Step 1: 创建 `platform/src/lib/realtime-constants.ts`**
 
@@ -1437,20 +1445,7 @@ const httpServer = http.createServer(async (req, res) => {
 });
 ```
 
-并在 `SubscriptionManager` 加 `snapshotForCodes(codes: string[]): Record<string, Quote>`：
-
-```typescript
-  snapshotForCodes(codes: string[]): Record<string, Quote> {
-    const out: Record<string, Quote> = {};
-    for (const code of codes) {
-      const q = this.lastQuotes.get(code);
-      if (q) out[code] = q;
-    }
-    return out;
-  }
-```
-
-把这段也加到 `subscription-manager.ts`。
+> `SubscriptionManager.snapshotForCodes(codes: string[])` is already present (added in T4). No additional subscription-manager changes needed in T5.
 
 - [ ] **Step 5: 创建 `platform/src/app/api/realtime/default-list/route.ts`**
 
@@ -1458,10 +1453,7 @@ const httpServer = http.createServer(async (req, res) => {
 import { NextResponse } from "next/server";
 import { requirePermission } from "@/lib/auth";
 import { dataService } from "@/lib/data-service";
-import {
-  DEFAULT_LIST_CACHE_MS,
-  DEFAULT_LIST_SIZE,
-} from "@/lib/realtime-constants";
+import { DEFAULT_LIST_CACHE_MS } from "@/lib/realtime-constants";
 
 export const runtime = "nodejs";
 
@@ -1472,46 +1464,90 @@ interface CachedEntry {
 
 let cache: CachedEntry | null = null;
 
-async function computeDefaultList(): Promise<string[]> {
-  // Top N stocks by latest-day 成交额. Reuse the same SQL pattern as the
-  // screener's avg_volume CTE.
-  const { items } = await dataService.searchStocks(
-    { status: "在市" },
-    { field: "code", dir: "ASC" },
-    1,
-    100000
-  );
-  const sorted = items
-    .filter((s) => s.last_close != null && s.change_pct_20d != null)
-    // avg_volume is shares × 20 days; approximate single-day volume as avg_volume / 20
-    .map((s) => ({
-      code: s.code,
-      volume: (s.avg_volume ?? 0) / 20,
-      // Tiebreaker on 20d change so the list is deterministic
-      change: s.change_pct_20d ?? 0,
-    }))
-    .sort((a, b) => {
-      if (b.volume !== a.volume) return b.volume - a.volume;
-      return b.change - a.change;
-    })
-    .slice(0, DEFAULT_LIST_SIZE)
-    .map((s) => s.code);
-  return sorted;
-}
-
 export async function GET() {
   await requirePermission("realtime:read");
   const now = Date.now();
   if (cache && cache.expiresAt > now) {
     return NextResponse.json({ codes: cache.codes });
   }
-  const codes = await computeDefaultList();
+  // Real Top-N by latest-trading-day 成交额. DuckDB CTE:
+  //   QUALIFY ROW_NUMBER() OVER (PARTITION BY code ORDER BY date DESC) = 1
+  // picks each code's most recent row's amount; we then ORDER BY amount DESC
+  // and LIMIT N. Implemented in dataService.getTopByAmount (see Step 5.5).
+  const codes = await dataService.getTopByAmount(30);
   cache = { codes, expiresAt: now + DEFAULT_LIST_CACHE_MS };
   return NextResponse.json({ codes });
 }
 ```
 
-**注**：因 `avg_volume` 是 20 日均量，单日成交额 = avg_volume × last_close × 1 / 20 — 这里用 avg_volume / 20 当 volume 近似已可。后续 phase 如需精确可改为 DuckDB 直查 amount 列。
+- [ ] **Step 5.5: 在 `data-service.ts` 添加 `getTopByAmount(n)` 方法**
+
+在 `DataService` 类（`platform/src/lib/data-service.ts`）加一个新方法，使用 DuckDB CTE 取最新交易日成交额 Top N：
+
+```typescript
+  /**
+   * Top N stocks by latest-trading-day 成交额. Uses a DuckDB QUALIFY/ROW_NUMBER
+   * CTE to pick each code's most recent row's `amount`, then ORDER BY DESC.
+   * Pure read; safe to cache the result for ~5 minutes.
+   */
+  async getTopByAmount(n: number): Promise<string[]> {
+    await this.ensureReady();
+    const { conn } = this.state!;
+    // Glob: every daily code file, skip _progress.parquet (different schema).
+    const dailyGlob = "../data/daily/[0-9]*.parquet";
+    const sql = `
+      SELECT code
+      FROM read_parquet('${dailyGlob}')
+      WHERE amount IS NOT NULL
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY code ORDER BY date DESC) = 1
+      ORDER BY amount DESC
+      LIMIT ${Math.max(1, Math.floor(n))}
+    `;
+    const reader = await conn.runAndReadAll(sql);
+    const codes: string[] = [];
+    for (const row of reader.getRows()) {
+      codes.push(String(row[0]));
+    }
+    return codes;
+  }
+```
+
+放置在 `searchStocks` 之后、`getProgress` 之前。具体行数由你读 data-service.ts 时定位。
+
+- [ ] **Step 5.6: 创建 `platform/src/app/api/stocks/search/route.ts`**
+
+T6 的添加股票 Modal 需要一个轻量搜索接口。`/api/stocks` 是分页列表，过重。`dataService.listStocks({q})` 在 stock_list parquet 上做 LIKE 查询，返回的字段够用。复用 `dataService.listStocks`：
+
+```typescript
+import { NextRequest, NextResponse } from "next/server";
+import { dataService } from "@/lib/data-service";
+
+export const runtime = "nodejs";
+
+interface SearchHit {
+  code: string;
+  name: string;
+  market: string;
+}
+
+export async function GET(req: NextRequest) {
+  const q = (req.nextUrl.searchParams.get("q") ?? "").trim();
+  if (q.length === 0) {
+    return NextResponse.json({ items: [] });
+  }
+  // dataService.listStocks already filters by `q` against code + name LIKE.
+  // We cap to 20 hits for the Modal's responsiveness.
+  const { items } = await dataService.listStocks({ q, page: 1, pageSize: 20 });
+  const out: SearchHit[] = items.map((it) => ({
+    code: it.code,
+    name: it.name,
+    market: it.market,
+  }));
+  return NextResponse.json({ items: out });
+}
+```
+
+> 如果 `dataService.listStocks` 当前的 filter shape 不支持 `q`，请先 Read `data-service.ts` 确认（Phase 2 screener 应该已经支持），必要时扩展。T5 范围内可以小改 `listStocks` 签名/实现——它是 Phase 2 文件，添加新功能不算破坏性变更。
 
 - [ ] **Step 6: tsc + 端到端 curl 验证**
 
@@ -1531,13 +1567,16 @@ curl -b /tmp/c.txt http://localhost:9001/api/realtime/default-list
 
 curl -b /tmp/c.txt "http://localhost:9001/api/realtime/snapshot?codes=600000"
 # 预期：{"quotes": {}}（WS bridge 还没收到 update）或含 600000
+
+curl -b /tmp/c.txt "http://localhost:9001/api/stocks/search?q=600000"
+# 预期：{"items": [{"code":"600000","name":"浦发银行","market":"上交所"}]}
 ```
 
 - [ ] **Step 7: Commit**
 
 ```bash
-git add platform/src/app/api/realtime/ platform/src/lib/realtime-constants.ts platform/src/realtime-server/
-git commit -m "feat(realtime): REST routes for watchlist, snapshot, default-list"
+git add platform/src/app/api/realtime/ platform/src/app/api/stocks/search/ platform/src/lib/realtime-constants.ts platform/src/lib/data-service.ts platform/src/realtime-server/
+git commit -m "feat(realtime): REST routes for watchlist, snapshot, default-list, stocks search"
 ```
 
 ---
@@ -1567,18 +1606,24 @@ git commit -m "feat(realtime): REST routes for watchlist, snapshot, default-list
 ```typescript
 "use client";
 import { useEffect, useRef, useState } from "react";
-import type { ClientMessage, ServerMessage, Quote } from "@/realtime-server/types";
+import type { ClientMessage, ServerMessage } from "@/realtime-server/types";
 
 type Status = "connecting" | "open" | "reconnecting" | "closed";
 
 interface Options {
   url: string;
   onMessage: (msg: ServerMessage) => void;
+  /** Called when the WS closes with code 1006/4401 (auth failure). Used to
+   *  redirect to /login. If omitted, the hook silently reconnects. */
+  onAuthFailed?: () => void;
 }
 
-const BACKOFF_MS = [1000, 2000, 4000, 8000, 15000, 30000];
+const BACKOFF_MS = [1000, 2000, 4000, 8000, 30000];
 
-export function useRealtimeWs({ url, onMessage }: Options): { status: Status; send: (msg: ClientMessage) => void } {
+export function useRealtimeWs({ url, onMessage, onAuthFailed }: Options): {
+  status: Status;
+  send: (msg: ClientMessage) => void;
+} {
   const [status, setStatus] = useState<Status>("connecting");
   const wsRef = useRef<WebSocket | null>(null);
   const attemptRef = useRef(0);
@@ -1607,8 +1652,15 @@ export function useRealtimeWs({ url, onMessage }: Options): { status: Status; se
           /* ignore */
         }
       };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         if (!mountedRef.current) return;
+        // Auth failure: cookie expired or revoked. Don't reconnect; let the
+        // caller redirect to /login. Node WS bridge uses HTTP 401 close (1006).
+        if ((ev.code === 1006 || ev.code === 4401) && onAuthFailed) {
+          setStatus("closed");
+          onAuthFailed();
+          return;
+        }
         setStatus("reconnecting");
         const delay = BACKOFF_MS[Math.min(attemptRef.current, BACKOFF_MS.length - 1)];
         attemptRef.current += 1;
@@ -1626,7 +1678,7 @@ export function useRealtimeWs({ url, onMessage }: Options): { status: Status; se
       if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
       wsRef.current?.close();
     };
-  }, [url, onMessage]);
+  }, [url, onMessage, onAuthFailed]);
 
   const send = (msg: ClientMessage) => {
     const ws = wsRef.current;
@@ -1646,9 +1698,17 @@ export function useRealtimeWs({ url, onMessage }: Options): { status: Status; se
 import type { Quote } from "@/realtime-server/types";
 
 interface Props {
-  quote: Quote;
+  /** The watchlist code — always present so a row can render even before the
+   *  first WS quote arrives. */
+  code: string;
+  /** Optional cached name from the add-stock Modal hit. Renders as `—` until
+   *  the WS quote (which carries `name`) arrives. */
+  nameFallback?: string;
+  quote?: Quote;
   onRemove?: () => void;
 }
+
+const PLACEHOLDER = "—";
 
 function fmtNum(v: number, digits = 2): string {
   return v.toFixed(digits);
@@ -1660,32 +1720,33 @@ function fmtVolume(v: number): string {
   return String(v);
 }
 
-export function RealtimeQuoteRow({ quote, onRemove }: Props) {
-  const change = quote.price - quote.prev_close;
-  const changePct = (change / quote.prev_close) * 100;
+export function RealtimeQuoteRow({ code, nameFallback, quote, onRemove }: Props) {
+  const hasQuote = Boolean(quote);
+  const change = hasQuote ? quote!.price - quote!.prev_close : 0;
+  const changePct = hasQuote ? (change / quote!.prev_close) * 100 : 0;
   const isUp = change > 0;
   const isDown = change < 0;
-  const color = isUp ? "#cf1322" : isDown ? "#389e0d" : undefined;
-  const ts = new Date(quote.timestamp);
-  const timeStr = `${String(ts.getHours()).padStart(2, "0")}:${String(ts.getMinutes()).padStart(2, "0")}:${String(ts.getSeconds()).padStart(2, "0")}`;
+  const color = hasQuote ? (isUp ? "#cf1322" : isDown ? "#389e0d" : undefined) : undefined;
+  const ts = hasQuote ? new Date(quote!.timestamp) : null;
+  const timeStr = ts
+    ? `${String(ts.getHours()).padStart(2, "0")}:${String(ts.getMinutes()).padStart(2, "0")}:${String(ts.getSeconds()).padStart(2, "0")}`
+    : PLACEHOLDER;
 
   return (
-    <tr>
-      <td style={{ padding: "6px 8px" }}>{quote.code}</td>
-      <td style={{ padding: "6px 8px" }}>{quote.name}</td>
+    <tr style={{ opacity: hasQuote ? 1 : 0.5 }}>
+      <td style={{ padding: "6px 8px" }}>{code}</td>
+      <td style={{ padding: "6px 8px" }}>{hasQuote ? quote!.name : nameFallback ?? PLACEHOLDER}</td>
       <td style={{ padding: "6px 8px", textAlign: "right", color, fontWeight: 600 }}>
-        {fmtNum(quote.price, 2)}
+        {hasQuote ? fmtNum(quote!.price, 2) : PLACEHOLDER}
       </td>
       <td style={{ padding: "6px 8px", textAlign: "right", color }}>
-        {isUp ? "+" : ""}
-        {fmtNum(change, 3)}
+        {hasQuote ? `${isUp ? "+" : ""}${fmtNum(change, 3)}` : PLACEHOLDER}
       </td>
       <td style={{ padding: "6px 8px", textAlign: "right", color }}>
-        {isUp ? "+" : ""}
-        {fmtNum(changePct, 2)}%
+        {hasQuote ? `${isUp ? "+" : ""}${fmtNum(changePct, 2)}%` : PLACEHOLDER}
       </td>
-      <td style={{ padding: "6px 8px", textAlign: "right" }}>{fmtVolume(quote.volume)}</td>
-      <td style={{ padding: "6px 8px", textAlign: "right" }}>{fmtVolume(quote.amount)}</td>
+      <td style={{ padding: "6px 8px", textAlign: "right" }}>{hasQuote ? fmtVolume(quote!.volume) : PLACEHOLDER}</td>
+      <td style={{ padding: "6px 8px", textAlign: "right" }}>{hasQuote ? fmtVolume(quote!.amount) : PLACEHOLDER}</td>
       <td style={{ padding: "6px 8px", textAlign: "right", color: "#999" }}>{timeStr}</td>
       <td style={{ padding: "6px 8px", textAlign: "center" }}>
         {onRemove ? (
@@ -1701,6 +1762,13 @@ export function RealtimeQuoteRow({ quote, onRemove }: Props) {
 
 - [ ] **Step 3: 创建 `platform/src/app/(dashboard)/realtime/RealtimePage.tsx`**
 
+Notes:
+- 401 redirect: pass `onAuthFailed={() => { window.location.href = "/login"; }}` to `useRealtimeWs`.
+- Subscribe-on-change: track a `Set<string>` of codes already synced to the server (via subscribe messages); on every (status === "open" AND codes change) recompute the diff and send only the delta (no full re-subscribe on every render).
+- Render from `codes` (not `sortedQuotes`): freshly-added codes must appear immediately with `quote=undefined` (row renders `—` placeholder).
+- Debounce `onSearch` by 250 ms (timer ref) to avoid hammering `/api/stocks/search` on every keystroke.
+- "使用 Top 30 默认关注" button next to "+ 添加股票": calls `GET /api/realtime/default-list`, replaces codes (after merge if user has any), sends subscribe with the delta.
+
 ```tsx
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -1710,9 +1778,7 @@ import {
   Card,
   Input,
   Modal,
-  Select,
   Space,
-  Table,
   Tag,
   Typography,
   message,
@@ -1722,6 +1788,8 @@ import { RealtimeQuoteRow } from "@/components/RealtimeQuoteRow";
 import type { Quote, ServerMessage } from "@/realtime-server/types";
 
 const WS_URL = process.env.NEXT_PUBLIC_REALTIME_WS_URL ?? "ws://localhost:9002";
+const MAX_WATCHLIST = 200;
+const SEARCH_DEBOUNCE_MS = 250;
 
 interface StockSearchHit {
   code: string;
@@ -1732,16 +1800,16 @@ interface StockSearchHit {
 export function RealtimePage() {
   const [codes, setCodes] = useState<string[]>([]);
   const [quotes, setQuotes] = useState<Record<string, Quote>>({});
+  // nameFallback[code] = last-seen name from the search Modal — survives until
+  // the first WS snapshot arrives for that code (which carries the real name).
+  const [nameFallback, setNameFallback] = useState<Record<string, string>>({});
   const [trading, setTrading] = useState(true);
   const [statusReason, setStatusReason] = useState<string | null>(null);
   const [wsStatus, setWsStatus] = useState<string>("connecting");
   const [addOpen, setAddOpen] = useState(false);
   const [searchQ, setSearchQ] = useState("");
   const [hits, setHits] = useState<StockSearchHit[]>([]);
-  const codesRef = useRef<string[]>([]);
-
-  // Sync ref for stable onMessage callback
-  codesRef.current = codes;
+  const [searching, setSearching] = useState(false);
 
   const onMessage = useCallback((msg: ServerMessage) => {
     if (msg.type === "snapshot" || msg.type === "update") {
@@ -1751,43 +1819,70 @@ export function RealtimePage() {
       setStatusReason(msg.reason);
     }
   }, []);
-  const { send, status } = useRealtimeWs({ url: WS_URL, onMessage });
+
+  const { send, status } = useRealtimeWs({
+    url: WS_URL,
+    onMessage,
+    onAuthFailed: () => {
+      window.location.href = "/login";
+    },
+  });
   useEffect(() => setWsStatus(status), [status]);
 
-  // Mount: fetch watchlist + snapshot, then subscribe
+  // Mount: fetch watchlist + snapshot.
   useEffect(() => {
     void (async () => {
       const r1 = await fetch("/api/realtime/watchlist");
       if (!r1.ok) return;
       const { codes: initial } = (await r1.json()) as { codes: string[] };
       setCodes(initial);
-
       if (initial.length > 0) {
         const r2 = await fetch(`/api/realtime/snapshot?codes=${initial.join(",")}`);
         if (r2.ok) {
           const { quotes: snap } = (await r2.json()) as { quotes: Record<string, Quote> };
-          setQuotes(snap);
+          setQuotes(snap ?? {});
         }
       }
     })();
   }, []);
 
-  // Subscribe whenever codes change (or WS opens)
-  const sentInitialSub = useRef(false);
+  // Subscribe delta: send only codes not yet known to the server. Reset the
+  // tracker on every (re)connect (status transits through "connecting" again)
+  // so a stale `synced` set doesn't outlive a dropped subscription.
+  const syncedRef = useRef<Set<string>>(new Set());
+  const prevStatusRef = useRef<string>("connecting");
   useEffect(() => {
-    if (status === "open" && !sentInitialSub.current && codes.length > 0) {
-      send({ action: "subscribe", codes });
-      sentInitialSub.current = true;
+    const justConnected =
+      status === "open" && prevStatusRef.current !== "open";
+    if (justConnected) {
+      syncedRef.current = new Set();
     }
+    prevStatusRef.current = status;
+
     if (status === "open" && codes.length > 0) {
-      // Subscribe to any newly added codes since last subscribe
-      const known = new Set<string>();
-      // Track via a simple approach: re-subscribe to all current codes.
-      send({ action: "subscribe", codes });
+      const delta = codes.filter((c) => !syncedRef.current.has(c));
+      if (delta.length > 0) {
+        send({ action: "subscribe", codes: delta });
+        for (const c of delta) syncedRef.current.add(c);
+      }
     }
   }, [status, codes, send]);
 
-  const addCode = async (code: string) => {
+  // Unsubscribe when removing a code
+  const removeCode = async (code: string) => {
+    const r = await fetch(`/api/realtime/watchlist/${code}`, { method: "DELETE" });
+    if (!r.ok) {
+      message.error("删除失败");
+      return;
+    }
+    const { codes: next } = (await r.json()) as { codes: string[] };
+    setCodes(next);
+    send({ action: "unsubscribe", codes: [code] });
+    syncedRef.current.delete(code);
+  };
+
+  // Add single code via Modal hit
+  const addCode = async (code: string, name: string) => {
     const r = await fetch("/api/realtime/watchlist", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1800,41 +1895,65 @@ export function RealtimePage() {
     }
     const { codes: next } = (await r.json()) as { codes: string[] };
     setCodes(next);
-    send({ action: "subscribe", codes: [code] });
+    setNameFallback((prev) => ({ ...prev, [code]: name }));
+    // Subscribe delta handled by the effect above
     setAddOpen(false);
     setSearchQ("");
     setHits([]);
     message.success(`已添加 ${code}`);
   };
 
-  const removeCode = async (code: string) => {
-    const r = await fetch(`/api/realtime/watchlist/${code}`, { method: "DELETE" });
-    if (!r.ok) {
-      message.error("删除失败");
-      return;
+  // Use default Top-30 list
+  const useDefaults = async () => {
+    setSearching(true);
+    try {
+      const r = await fetch("/api/realtime/default-list");
+      if (!r.ok) {
+        message.error("获取默认列表失败");
+        return;
+      }
+      const { codes: defaults } = (await r.json()) as { codes: string[] };
+      // Merge: union of existing + defaults, dedup, cap at MAX_WATCHLIST.
+      const merged = Array.from(new Set([...codes, ...defaults])).slice(0, MAX_WATCHLIST);
+      // Persist any new codes to the server in one batch via the watchlist endpoint
+      const toAdd = merged.filter((c) => !codes.includes(c));
+      if (toAdd.length > 0) {
+        const r2 = await fetch("/api/realtime/watchlist", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ codes: toAdd }),
+        });
+        if (!r2.ok) {
+          const e = (await r2.json().catch(() => ({}))) as { error?: string };
+          message.error(e.error ?? "保存默认列表失败");
+          return;
+        }
+      }
+      setCodes(merged);
+      message.success(`已加载 ${defaults.length} 只默认股票`);
+    } finally {
+      setSearching(false);
     }
-    const { codes: next } = (await r.json()) as { codes: string[] };
-    setCodes(next);
-    send({ action: "unsubscribe", codes: [code] });
   };
 
-  const onSearch = async (q: string) => {
+  // Debounced search
+  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onSearch = (q: string) => {
     setSearchQ(q);
+    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
     if (q.trim().length < 1) {
       setHits([]);
       return;
     }
-    const r = await fetch(`/api/stocks/search?q=${encodeURIComponent(q)}`);
-    if (!r.ok) return;
-    const data = (await r.json()) as { items: StockSearchHit[] };
-    setHits(data.items ?? []);
+    searchTimerRef.current = setTimeout(() => {
+      void (async () => {
+        const r = await fetch(`/api/stocks/search?q=${encodeURIComponent(q)}`);
+        if (!r.ok) return;
+        const data = (await r.json()) as { items: StockSearchHit[] };
+        setHits(data.items ?? []);
+      })();
+    }, SEARCH_DEBOUNCE_MS);
   };
-
-  const sortedQuotes = useMemo(() => {
-    return codes
-      .map((c) => quotes[c])
-      .filter((q): q is Quote => Boolean(q));
-  }, [codes, quotes]);
 
   return (
     <Space direction="vertical" style={{ width: "100%" }} size="middle">
@@ -1846,7 +1965,14 @@ export function RealtimePage() {
           <Tag color={wsStatus === "open" ? "green" : wsStatus === "reconnecting" ? "orange" : "default"}>
             WS: {wsStatus}
           </Tag>
-          <Button type="primary" onClick={() => setAddOpen(true)} disabled={codes.length >= 200}>
+          <Button onClick={useDefaults} loading={searching}>
+            使用 Top 30 默认关注
+          </Button>
+          <Button
+            type="primary"
+            onClick={() => setAddOpen(true)}
+            disabled={codes.length >= MAX_WATCHLIST}
+          >
             + 添加股票
           </Button>
         </Space>
@@ -1856,9 +1982,15 @@ export function RealtimePage() {
         <Alert type="info" showIcon message={statusReason} description="自选股仍展示最近报价；交易时段开始后会自动恢复推送。" />
       ) : null}
 
-      <Card size="small" title={`自选股 (${codes.length}/200)`}>
+      <Card size="small" title={`自选股 (${codes.length}/${MAX_WATCHLIST})`}>
         {codes.length === 0 ? (
-          <Typography.Text type="secondary">还没有添加股票。点上方「+ 添加股票」按钮开始。</Typography.Text>
+          <Space direction="vertical">
+            <Typography.Text type="secondary">还没有添加股票。</Typography.Text>
+            <Space>
+              <Button type="primary" onClick={() => setAddOpen(true)}>+ 添加股票</Button>
+              <Button onClick={useDefaults} loading={searching}>使用 Top 30 默认关注</Button>
+            </Space>
+          </Space>
         ) : (
           <table style={{ width: "100%", borderCollapse: "collapse" }}>
             <thead>
@@ -1875,8 +2007,14 @@ export function RealtimePage() {
               </tr>
             </thead>
             <tbody>
-              {sortedQuotes.map((q) => (
-                <RealtimeQuoteRow key={q.code} quote={q} onRemove={() => removeCode(q.code)} />
+              {codes.map((code) => (
+                <RealtimeQuoteRow
+                  key={code}
+                  code={code}
+                  nameFallback={nameFallback[code]}
+                  quote={quotes[code]}
+                  onRemove={() => removeCode(code)}
+                />
               ))}
             </tbody>
           </table>
@@ -1907,7 +2045,7 @@ export function RealtimePage() {
                 display: "flex",
                 justifyContent: "space-between",
               }}
-              onClick={() => addCode(h.code)}
+              onClick={() => addCode(h.code, h.name)}
             >
               <span>{h.code} {h.name}</span>
               <Tag>{h.market}</Tag>
@@ -1935,13 +2073,13 @@ export default async function Page() {
 }
 ```
 
-- [ ] **Step 5: 检查 `/api/stocks/search` 是否存在**
+- [ ] **Step 5: 确认 `/api/stocks/search` 已存在 (from T5)**
 
 ```bash
-ls /e/ToolDevelop/Stock/platform/src/app/api/stocks/
+ls /e/ToolDevelop/Stock/platform/src/app/api/stocks/search/
 ```
 
-若不存在需在 `MeiHuaPage` 或 Phase 2 已经存在的 search endpoint 复用 — 否则在 T5 自己加一个轻量 `GET /api/stocks/search?q=...`（`dataService.listStocks({q})` 走 LIKE 查 stock_list）。如缺失则在 Task 5 的 Step 4.5 补。
+T5 already shipped `platform/src/app/api/stocks/search/route.ts`. No new work needed in this task. If `ls` shows the dir missing, fall back to creating a minimal route per T5's pattern and report it as a concern.
 
 - [ ] **Step 6: tsc + 浏览器渲染验证**
 
