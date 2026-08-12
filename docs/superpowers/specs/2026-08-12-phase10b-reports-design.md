@@ -20,7 +20,7 @@
 3. **不新增 npm 依赖**; Python 仅新增 6 个标准库外的包 (reportlab, matplotlib, pandas, openpyxl, pyarrow, pymysql), 用 `pip install -r scripts/requirements.txt` 或 venv 管理.
 4. **复用现有 JobManager**: `triggerManual` / `scheduleCron` / 30s polling tick 不动; 仅注册 `"report"` 到 `TaskName` union + `logDirFor()` + `buildCommand()`.
 5. **错误模式与 Phase 10a 一致**: 业务保护错误结构化 400 (`{error}`); `requirePermission` 抛 → 500 (Phase 8 carryover, Phase 10c 修).
-6. **权限码语义**: `report:config` 仅 admin 角色持有 (CRUD 调度 + 立即触发); `report:view` 所有 3 个角色 (viewer/researcher/admin) 都持有 (浏览/下载).
+6. **权限码语义**: `report:config` 仅 admin 角色持有 (CRUD 调度 + 立即触发); `report:export` (既有 seed 已有, 含义改为"浏览与下载报告") 给 admin + researcher + viewer 三角色持有. 复用 `report:export` 而不是新建 `report:view`, 避免权限码爆炸; `/reports` 菜单项在 DashboardShell.tsx 已用 `perm: "report:export"`.
 7. **报告永久保留**: admin 手动删除; **不**实现 retention 任务. 保留策略日后可加.
 8. **不引入新的运行时进程**: Python 报告脚本仍走 `child_process.spawn` 单进程模型 (与现有 4 个任务一致).
 9. **artifact 路径格式**: `data/reports/<YYYY-MM>/<jobId>.<ext>`, 按月分目录; `<YYYY-MM>` 用 UTC; `<ext>` 是 `pdf|csv|xlsx`; `<jobId>` 是 Prisma auto-increment id.
@@ -188,38 +188,26 @@ function buildCommand(taskName: TaskName, params?: unknown): { cmd: string; args
 
 ### 2.3 权限码 seed
 
-文件: 修改 `platform/prisma/seed.ts` (新增 ~30 行). 在现有 permission 列表里追加:
+文件: 修改 `platform/prisma/seed.ts` (~15 行改动). 既有 seed 已含 `report:export` (admin + researcher 持有, viewer 没有), 本阶段:
+
+1. 把 `report:export` 的语义从"导出报告 (占位)" 改为"浏览与下载报告"; `name` 从 `"导出报告"` 改为 `"浏览与下载报告"`.
+2. 把 `report:export` 加到 viewer 角色 (修改 `ROLE_PERMS.viewer` 数组).
+3. 新增 `report:config` 权限码, 仅 admin 持有.
+
+实际改动:
 
 ```ts
-await prisma.permission.upsert({
-  where: { code: "report:config" },
-  update: {},
-  create: { code: "report:config", description: "配置定时报告调度 (admin only)" },
-});
-await prisma.permission.upsert({
-  where: { code: "report:view" },
-  update: {},
-  create: { code: "report:view", description: "浏览与下载已生成的报告" },
-});
+// PERMISSIONS 数组里修改现有项 + 新增 1 项
+{ code: "report:export", name: "浏览与下载报告" },  // 改 name
+{ code: "report:config", name: "配置报告调度" },    // 新增
 
-// 给 admin 角色加 report:config
-await prisma.rolePermission.upsert({
-  where: { roleCode_permissionCode: { roleCode: "admin", permissionCode: "report:config" } },
-  update: {},
-  create: { roleCode: "admin", permissionCode: "report:config" },
-});
+// ROLE_PERMS 改 viewer 数组
+viewer: ["data:read", "realtime:read", "report:export"],   // 追加 report:export
 
-// 给 viewer / researcher / admin 都加 report:view
-for (const rc of ["viewer", "researcher", "admin"]) {
-  await prisma.rolePermission.upsert({
-    where: { roleCode_permissionCode: { roleCode: rc, permissionCode: "report:view" } },
-    update: {},
-    create: { roleCode: rc, permissionCode: "report:view" },
-  });
-}
+// admin 已经拿到 PERMISSIONS.map(p => p.code) 所以自动拿到 report:config; researcher 已拿到 report:export, 不动
 ```
 
-(具体 upsert 复合 unique key 字段名按既有 seed.ts 实现细节调整 — 假定 `RolePermission` 表复合主键是 `(roleCode, permissionCode)`, 与既有 `permission:role`/`user:role` 等 pattern 一致.)
+注: 既有的 `userRole.deleteMany + createMany` 模式 (line 48-51) 会因 PERMISSIONS 数组变更自动重建 rolePermission 关联, 不需要手写新 upsert.
 
 ### 2.4 4 种 report params schema
 
@@ -235,11 +223,11 @@ interface StockResearchParams {
 **输出:** 单个 PDF, 内容为每只股票一个 section:
 - 标题: `<code> <displayName>` (例 "000001 平安银行")
 - K 线图 (近 250 个交易日日线, 含 MA5/MA10/MA20 叠加, matplotlib 渲染)
-- 关键指标表: 最新价、PE-TTM(如有)、PB(如有)、总市值(如有)、52w 高低、年初至今涨跌幅
-- 调整后价格最近 30 日对比 (前复权 vs 不复权, 双线图)
+- 关键指标表: 最新价、52 周高低、当日成交额、当日涨跌幅
+- 调整后价格最近 30 日对比 (前复权 vs 不复权, 双线图, 若该股票有 adjust_factors parquet)
 - 文本摘要: 行业、上市日期、所属市场 (从 `stock_list.parquet` 读)
 
-> 注: PE/PB/市值等基本面字段目前**不在** parquet 数据集内. 本阶段 `stock_research` 不展示基本面, 仅展示 K 线 + 调整后价格 + 股票元信息. 文本占位 "基本面数据待接入" 不写 (YAGNI: 不加占位, 后续真接入了再加).
+> 本阶段**不**接入 PE/PB/市值等基本面数据 (parquet 数据集无此字段). 仅展示 K 线 + 价格指标 + 股票元信息 + 调整后价格. 未来基本面数据接入后再扩展此 section.
 
 #### 2.4.2 screener_result (选股结果 CSV + XLSX)
 
@@ -268,10 +256,10 @@ interface WatchlistSnapshotParams {
 ```
 
 **输出:** 单个 CSV, 列:
-- `userId`, `username`, `stockCode`, `stockName`, `addedAt`, `note`
+- `userId`, `username`, `stockCode`, `stockName` (来自 stock_list.parquet join), `addedAt`
 - 按 `userId ASC, stockCode ASC` 排序
 
-**ownerUserId 留空语义:** 跨用户聚合所有 `UserWatchlist WHERE isActive=true`. **不**含任何价格/行情快照 (本期无报价数据接入; 后续接 Phase 8 realtime snapshot 后可扩展).
+**ownerUserId 留空语义:** 跨用户聚合所有 `UserWatchlist` 行 (注意: UserWatchlist 模型无 `isActive` 字段, 只有 userId+code+createdAt; 软删除语义本期不引入). **不**含任何价格/行情快照 (本期无报价数据接入; 后续接 Phase 8 realtime snapshot 后可扩展).
 
 #### 2.4.4 market_summary (市场摘要 PDF)
 
@@ -366,9 +354,9 @@ interface MarketSummaryParams {
 3. `triggerManual(新 jobId)` 立即入队 JobManager
 4. 返回 `200 { job: 新 CollectionJob }`
 
-### 3.2 用户路由 (`requirePermission("report:view")` 或 authed 即可)
+### 3.2 用户路由 (`requirePermission("report:export")`)
 
-> 实现简化: `getCurrentUser()` 非 null 即可, 不强制 requirePermission (与 Phase 10a `/me` 一致). 在路由内部 `if (!user) return 401`. `requirePermission` 抛 → 500 (Phase 8 carryover, 不在本阶段修).
+> 实现: 用 `requirePermission("report:export")` 守门; 既有 seed 已给 admin+researcher+viewer 三角色持有该权限.
 
 #### GET `/api/reports`
 
@@ -407,12 +395,12 @@ export type ReportType =
   | "watchlist_snapshot"
   | "market_summary";
 
-export type ReportStatus = "pending" | "running" | "succeeded" | "failed";
+export type ReportStatus = "pending" | "running" | "done" | "failed";
 
 export interface ReportSummary {
   id: number;
   type: ReportType;
-  status: ReportStatus;
+  status: ReportStatus;          // 实际 enum: "pending" | "running" | "done" | "failed"
   scheduledCron: string | null;
   artifactSize: number | null;
   artifactMime: string | null;
@@ -490,22 +478,23 @@ Modal `ScheduleFormModal`:
 
 ### 4.2 菜单项 (改 DashboardShell.tsx)
 
-```tsx
-// 在 MENU_ITEMS 里, /screener 之后插入:
-{ key: "/reports", icon: <FileTextOutlined />, label: <Link href="/reports">报告</Link>, perm: "report:view" },
+DashboardShell.tsx:25 已存在 `/reports` 项 (`perm: "report:export"`, 显示名"报告中心"), 本阶段**不**改. 仅追加 `/admin/reports`:
 
-// 在 /users 之后插入:
+```tsx
+// 在 /users 之后插入 (在现有 /reports 项之后):
 { key: "/admin/reports", icon: <ScheduleOutlined />, label: <Link href="/admin/reports">报告调度</Link>, perm: "report:config" },
 ```
 
-import 加 `FileTextOutlined`, `ScheduleOutlined`.
+import 加 `ScheduleOutlined`.
 
 ### 4.3 权限码语义回顾
 
 | 权限码          | 持有角色                       | 用在哪个 API                                                |
 |-----------------|--------------------------------|-------------------------------------------------------------|
 | `report:config` | admin                          | `/api/admin/reports/*` (6 个)                               |
-| `report:view`   | viewer / researcher / admin    | `/api/reports/*` (3 个), 但实现按 authed 即可 (不强 require) |
+| `report:export` | viewer / researcher / admin    | `/api/reports/*` (3 个) + 守 `/reports` 页面与 `/api/reports/*` |
+
+> 注: 既有的 `report:export` 权限码语义从"导出报告 (占位)" 改为"浏览与下载报告"; 既有的 `/reports` 菜单项 (perm: report:export) 自动启用.
 
 ### 4.4 与 Phase 10a 的对齐
 
@@ -514,6 +503,10 @@ import 加 `FileTextOutlined`, `ScheduleOutlined`.
 - 同一 server-component-redirect-null-user 模式
 - 同一 getCurrentUser / requirePermission 调用约定
 - 不引入新的 npm 包
+
+### 4.5 status 字段值
+
+> 实际 CollectionJob.status enum 在 job-manager.ts 是 `pending | running | done | failed`. 本阶段报告 spec 文档统一使用 `done` (而非 `succeeded`), 与代码一致. UI 列表页可把 `done` 翻译为 "已完成" 显示, `failed` 显示为 "失败".
 
 ---
 
@@ -832,7 +825,7 @@ ls data/reports/2026-08/$ID1.pdf   # 不存在
 ## §10 验收清单
 
 - [ ] Prisma 迁移成功, CollectionJob 有 params/artifactPath/artifactSize/artifactMime 4 列
-- [ ] Permission 表有 `report:config` + `report:view`; RolePermission 表 4 行 (1+3)
+- [ ] Permission 表有 `report:config` + 既有 `report:export`; RolePermission 表 admin 持两者, researcher+viewer 仅持 `report:export`
 - [ ] `scripts/generate_report.py --job-id <N> --params '{...}'` 对 4 种 type 各产出正确文件, stdout 末行有 `ARTIFACT_PATH=...`
 - [ ] `npx tsc --noEmit` exit 0
 - [ ] `POST /api/admin/reports` 4 种 type 各创建成功; 各类业务保护 400 覆盖
