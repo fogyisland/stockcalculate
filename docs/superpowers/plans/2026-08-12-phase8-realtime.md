@@ -2120,6 +2120,10 @@ cd platform && npm install --save-dev concurrently --legacy-peer-deps
 "dev:all": "concurrently -n next,ws,py -c blue,green,yellow \"npm run dev\" \"npm run realtime\" \"python ../scripts/realtime_daemon.py\""
 ```
 
+> Windows note: if `python` is not on PATH, replace with `py` or a full path. The daemon also has a benign `RequestsDependencyWarning` from `urllib3/chardet` on every startup — harmless.
+
+
+
 - [ ] **Step 2: E2E curl 矩阵**
 
 3 进程都起来后：
@@ -2128,7 +2132,7 @@ cd platform && npm install --save-dev concurrently --legacy-peer-deps
 # 0. 登录拿 cookie
 curl -c /tmp/c.txt -X POST http://localhost:9001/api/auth/login \
   -H "Content-Type: application/json" -d @- <<EOF
-{"username":"admin","password":"admin123"}
+{"username":"admin","password":"admin"}
 EOF
 
 # 1. watchlist 初始空
@@ -2164,6 +2168,8 @@ curl -X GET http://localhost:9001/api/realtime/watchlist -w "\nSTATUS=%{http_cod
 ```
 
 **Phase 8 接受**：未登录访问返回 500（`requirePermission` 抛 Error，Next.js 渲染 500）。Phase 10 加统一错误中间件。
+
+> Note: seed credentials are `admin / admin` (not `admin123`). Run `npm run prisma:seed` if the DB doesn't yet have the admin user, and ensure the admin row has the `realtime:read` permission (T1's seed.ts grants it).
 
 - [ ] **Step 3: 浏览器手测**
 
