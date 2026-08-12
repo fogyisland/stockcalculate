@@ -39,20 +39,20 @@ Phase 1 已经落地了完整的 RBAC 数据模型（`User` / `Role` / `Permissi
 
 ## 3. 架构
 
-无 schema 改动。两条互不干扰的子路由：
+无 schema 改动。两条互不干扰的子路由。复用已有的 `/api/auth/me`（GET 已存在）：
 
 ```
 /users  (admin 专用)              /me  (任何登录用户)
 ├─ src/app/(dashboard)/users/     ├─ src/app/me/
 │  ├─ page.tsx                    │  ├─ page.tsx
 │  └─ UsersPage.tsx (client)      │  └─ MePage.tsx (client)
-└─ src/app/api/admin/users/       └─ src/app/api/me/
-   ├─ route.ts (GET/POST)            ├─ route.ts (GET/PATCH)
+└─ src/app/api/admin/users/       └─ src/app/api/auth/me/
+   ├─ route.ts (GET/POST)            ├─ route.ts (PATCH 已有 GET)
    ├─ [id]/route.ts (PATCH/DELETE)   └─ password/route.ts (POST)
    └─ [id]/password/route.ts (POST)
 ```
 
-`/users` 与 `/me` 物理隔离：admin 操作走 `/api/admin/*`，自服务走 `/api/me/*`，权限检查分别在不同文件里完成（admin 检查 `admin:user`，自服务只检查「登录」）。
+`/users` 与 `/me` 物理隔离：admin 操作走 `/api/admin/*`，自服务走 `/api/auth/me/*`（已有 GET，PATCH 与 /password 子路由为本 phase 新增），权限检查分别在不同文件里完成（admin 检查 `admin:user`，自服务只检查「登录」）。**不复用新建 `/api/me/*`** —— 与现有 auth 命名空间保持一致。
 
 ### 3.1 现有可复用资产
 
@@ -80,8 +80,8 @@ Phase 1 已经落地了完整的 RBAC 数据模型（`User` / `Role` / `Permissi
 
 - 顶部 info 卡片（只读）：用户名 / displayName / email / 角色 tags / 创建时间
 - 两块独立表单：
-  1. **基本资料**：displayName + email（两个字段，PATCH `/api/me`）
-  2. **修改密码**：当前密码 + 新密码 + 确认新密码（POST `/api/me/password`）
+  1. **基本资料**：displayName + email（两个字段，PATCH `/api/auth/me`）
+  2. **修改密码**：当前密码 + 新密码 + 确认新密码（POST `/api/auth/me/password`）
 - 顶部右上角 `UserMenu` 现有下拉里增加「个人资料」项 → 跳 `/me`
 
 ### 4.3 权限码使用
@@ -91,7 +91,7 @@ Phase 1 已经落地了完整的 RBAC 数据模型（`User` / `Role` / `Permissi
 | `/users` 页 | `requirePermission("admin:user")` — 无权限跳 `/dashboard` |
 | `/api/admin/users/*` | `requirePermission("admin:user")` — 抛 Error → 500（接受现状） |
 | `/me` 页 | `getCurrentUser()` — `null` 跳 `/login` |
-| `/api/me/*` | `getCurrentUser()` — `null` 返回 `NextResponse.json({error:"unauthorized"}, {status:401})` |
+| `/api/auth/me/*` | `getCurrentUser()` — `null` 返回 `NextResponse.json({error:"unauthorized"}, {status:401})` |
 
 ## 5. 数据模型
 
@@ -186,22 +186,26 @@ model User {
 **Response 200**: `{ "ok": true }`
 **错误**：400 长度不足 / 404 / 500。
 
-### 6.6 `GET /api/me`
+### 6.6 `GET /api/auth/me`
 
-**Auth**: `getCurrentUser()` — `null` 返回 401（结构化）
+**Auth**: `getCurrentUser()` — `null` 返回 `{user: null}`（200，不抛错；这是 Phase 1 已存在行为）
 **Response 200**:
 ```json
 {
-  "id": 1,
-  "username": "admin",
-  "displayName": "系统管理员",
-  "email": null,
-  "roles": ["admin"],
-  "createdAt": "2026-08-12T10:00:00.000Z"
+  "user": {
+    "id": 1,
+    "username": "admin",
+    "displayName": "系统管理员",
+    "email": null,
+    "permissions": ["..."],
+    "roles": ["admin"],
+    "createdAt": "2026-08-12T10:00:00.000Z"
+  }
 }
 ```
+注：GET 端点已存在（Phase 1），本 phase 不修改其返回结构。
 
-### 6.7 `PATCH /api/me`
+### 6.7 `PATCH /api/auth/me`
 
 **Auth**: `getCurrentUser()` — `null` 返回 401
 **Request**（部分字段皆可）：
@@ -209,10 +213,10 @@ model User {
 { "displayName": "改名", "email": "x@y.com" }
 ```
 **校验**：email 简单正则 `/^[^@\s]+@[^@\s]+\.[^@\s]+$/`。username 不允许修改。
-**Response 200**: 更新后的 user 对象。
+**Response 200**: `{ "user": <updated> }`
 **错误**：400 email 格式 / 401 未登录 / 500 默认。
 
-### 6.8 `POST /api/me/password`
+### 6.8 `POST /api/auth/me/password`
 
 **Auth**: `getCurrentUser()` — `null` 返回 401
 **Request**:
@@ -243,7 +247,7 @@ model User {
 **两套错误模式**：
 
 1. **`/api/admin/*` 路由**：使用 `requirePermission("admin:user")`，未登录/无权限时抛 Error → Next.js 默认 500（**Phase 8 现状，接受**；Phase 10c 收敛）。
-2. **`/api/me/*` 路由**：使用 `getCurrentUser()` 返回 null 时**直接结构化返回 401**（比 throw 更自然，因为 `getCurrentUser` 本就返回 null 不是 throw）。
+2. **`/api/auth/me/*` 路由**：使用 `getCurrentUser()` 返回 null 时**直接结构化返回 401**（比 throw 更自然，因为 `getCurrentUser` 本就返回 null 不是 throw）。
 
 UI 层的错误反馈：用 antd `message.error(e.error ?? "...")`。表单字段级校验用 antd `Form` 自带校验规则。
 
@@ -272,8 +276,8 @@ UI 层的错误反馈：用 antd `message.error(e.error ?? "...")`。表单字�
   - 4. `POST /api/admin/users/[alice]/password` 重置 → 200
   - 5. 登出，alice 登录验证新密码
   - 6. `PATCH /api/admin/users/[alice]` 改 role → viewer
-  - 7. `PATCH /api/me` admin 改 displayName
-  - 8. `POST /api/me/password` admin 改自己密码（先 verify 当前）→ 200
+  - 7. `PATCH /api/auth/me` admin 改 displayName
+  - 8. `POST /api/auth/me/password` admin 改自己密码（先 verify 当前）→ 200
   - 9. 验证 step 8 后旧密码 session 已失效
   - 10. `DELETE /api/admin/users/[alice]` → 200；alice 数据 cascade 删干净
   - 11. 删除 admin 自己 → 400 `cannot delete self`
@@ -300,8 +304,7 @@ platform/src/app/api/admin/users/[id]/password/route.ts
 platform/src/app/api/admin/roles/route.ts
 platform/src/app/me/page.tsx
 platform/src/app/me/MePage.tsx
-platform/src/app/api/me/route.ts
-platform/src/app/api/me/password/route.ts
+platform/src/app/api/auth/me/password/route.ts
 ```
 
 修改：
@@ -326,7 +329,7 @@ platform/prisma/seed.ts                           # 无 schema 改动，但 READ
 - ✅ 无占位符 / TBD / TODO
 - ✅ API 合约 section 6 与组件 section 4 一致
 - ✅ 范围聚焦（10a 仅 User CRUD + 自服务；Role / 审计 / 邮件重置明确非目标）
-- ✅ 错误码歧义消除：admin 路由走 500（Phase 8 现状），/api/me 路由走 401（getCurrentUser 自然返回 null）
+- ✅ 错误码歧义消除：admin 路由走 500（Phase 8 现状），/api/auth/me 路由走 401（getCurrentUser 自然返回 null）
 - ✅ username/password 在 PATCH 中明确禁止（无歧义）
 - ✅ isActive 在表格 Switch 而非 Modal 中切换（消除 UI 重复）
 - ✅ 与 Phase 8 现状对齐（admin 接受 500，不引入新错误范式）
