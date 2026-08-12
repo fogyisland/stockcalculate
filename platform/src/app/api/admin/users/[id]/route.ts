@@ -97,3 +97,41 @@ export async function PATCH(req: NextRequest, ctx: Params) {
     }
   });
 }
+
+export async function DELETE(_req: NextRequest, ctx: Params) {
+  const me = await requirePermission("admin:user");
+  const { id: idStr } = await ctx.params;
+  const id = Number(idStr);
+  if (!Number.isInteger(id) || id <= 0) {
+    return NextResponse.json({ error: "invalid id" }, { status: 400 });
+  }
+
+  if (id === me.id) {
+    return NextResponse.json({ error: "cannot delete self" }, { status: 400 });
+  }
+
+  const target = await prisma.user.findUnique({
+    where: { id },
+    include: { roles: { include: { role: { include: { permissions: { include: { permission: true } } } } } } }
+  });
+  if (!target) {
+    return NextResponse.json({ error: "user not found" }, { status: 404 });
+  }
+
+  const targetIsAdmin = target.roles.some(ur =>
+    ur.role.permissions.some(rp => rp.permission.code === "admin:user")
+  );
+  if (targetIsAdmin) {
+    const adminUserIds = await prisma.userRole.findMany({
+      where: { role: { permissions: { some: { permission: { code: "admin:user" } } } } },
+      select: { userId: true }
+    });
+    const adminIds = new Set(adminUserIds.map(ur => ur.userId));
+    if (adminIds.size === 1 && adminIds.has(id)) {
+      return NextResponse.json({ error: "last admin" }, { status: 400 });
+    }
+  }
+
+  await prisma.user.delete({ where: { id } });
+  return NextResponse.json({ deleted: true, id });
+}

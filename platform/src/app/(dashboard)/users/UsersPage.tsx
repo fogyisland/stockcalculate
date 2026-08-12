@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { Button, Card, Select, Space, Table, Tag, message } from "antd";
+import { Button, Card, Modal, Popconfirm, Select, Space, Switch, Table, Tag, Typography, Input, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { UserFormModal, type UserFormValues } from "./UserFormModal";  // CHANGED
 
@@ -23,6 +23,9 @@ export function UsersPage() {
   const [modalOpen, setModalOpen] = useState(false);  // CHANGED
   const [modalMode, setModalMode] = useState<"create" | "edit">("create");  // CHANGED
   const [modalInitial, setModalInitial] = useState<UserRow | undefined>();  // CHANGED
+  const [resetOpen, setResetOpen] = useState(false);  // CHANGED
+  const [resetTarget, setResetTarget] = useState<UserRow | undefined>();  // CHANGED
+  const [resetPassword, setResetPassword] = useState("");  // CHANGED
 
   const loadUsers = async () => {  // CHANGED: extracted
     setLoading(true);
@@ -36,6 +39,52 @@ export function UsersPage() {
     setUsers(users);
     setLoading(false);
   };
+
+  async function toggleActive(row: UserRow, nextActive: boolean) {  // CHANGED
+    const r = await fetch(`/api/admin/users/${row.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ isActive: nextActive })
+    });
+    if (!r.ok) {
+      const e = (await r.json().catch(() => ({}))) as { error?: string };
+      message.error(e.error ?? "切换失败");
+      return;
+    }
+    await loadUsers();
+  }
+
+  async function submitReset() {  // CHANGED
+    if (!resetTarget) return;
+    if (resetPassword.length < 6) {
+      message.error("密码至少 6 位");
+      return;
+    }
+    const r = await fetch(`/api/admin/users/${resetTarget.id}/password`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: resetPassword })
+    });
+    if (!r.ok) {
+      const e = (await r.json().catch(() => ({}))) as { error?: string };
+      message.error(e.error ?? "重置失败");
+      return;
+    }
+    message.success("密码已重置");
+    setResetOpen(false);
+    setResetPassword("");
+  }
+
+  async function deleteUser(row: UserRow) {  // CHANGED
+    const r = await fetch(`/api/admin/users/${row.id}`, { method: "DELETE" });
+    if (!r.ok) {
+      const e = (await r.json().catch(() => ({}))) as { error?: string };
+      message.error(e.error ?? "删除失败");
+      return;
+    }
+    message.success(`已删除 ${row.username}`);
+    await loadUsers();
+  }
 
   useEffect(() => { void loadUsers(); }, []);  // CHANGED
 
@@ -70,14 +119,33 @@ export function UsersPage() {
     {
       title: "操作",
       key: "actions",
-      render: (_, row) => (  // CHANGED
+      render: (_, row) => (
         <Space>
+          <Switch
+            size="small"
+            checked={row.isActive}
+            onChange={(checked) => void toggleActive(row, checked)}
+          />
           <a onClick={() => {
             setModalMode("edit");
             setModalInitial(row);
             setModalOpen(true);
           }}>编辑</a>
-          {/* T3 将插入：重置密码 / 删除 */}
+          <a onClick={() => {
+            setResetTarget(row);
+            setResetPassword("");
+            setResetOpen(true);
+          }}>重置密码</a>
+          <Popconfirm
+            title={`确认删除 ${row.username}？`}
+            description="该操作不可恢复，将级联删除 session / user_role / watchlist"
+            onConfirm={() => void deleteUser(row)}
+            okText="确认删除"
+            okButtonProps={{ danger: true }}
+            cancelText="取消"
+          >
+            <a style={{ color: "#cf1322" }}>删除</a>
+          </Popconfirm>
         </Space>
       )
     }
@@ -120,6 +188,23 @@ export function UsersPage() {
         onCancel={() => setModalOpen(false)}
         onSaved={() => { setModalOpen(false); void loadUsers(); }}
       />
+      <Modal
+        open={resetOpen}
+        title={`重置 ${resetTarget?.username ?? ""} 的密码`}
+        onCancel={() => setResetOpen(false)}
+        onOk={submitReset}
+        okText="重置"
+        cancelText="取消"
+      >
+        <Typography.Paragraph type="secondary">
+          直接覆盖目标用户密码，不需要旧密码。
+        </Typography.Paragraph>
+        <Input.Password
+          value={resetPassword}
+          onChange={(e) => setResetPassword(e.target.value)}
+          placeholder="新密码（≥ 6 位）"
+        />
+      </Modal>
     </Card>
   );
 }
