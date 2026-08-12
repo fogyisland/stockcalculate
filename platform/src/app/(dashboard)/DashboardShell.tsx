@@ -8,7 +8,8 @@ import {
   ThunderboltOutlined,
   FileTextOutlined,
   CloudDownloadOutlined,
-  TeamOutlined
+  TeamOutlined,
+  ScheduleOutlined
 } from "@ant-design/icons";
 import Link from "next/link";
 import type { MenuProps } from "antd";
@@ -23,7 +24,8 @@ const MENU_ITEMS = [
   { key: "/realtime", icon: <ThunderboltOutlined />, label: <Link href="/realtime">实时行情</Link>, perm: "realtime:read" },
   { key: "/jobs", icon: <CloudDownloadOutlined />, label: <Link href="/jobs">采集管理</Link>, perm: "job:run" },
   { key: "/users", icon: <TeamOutlined />, label: <Link href="/users">用户管理</Link>, perm: "admin:user" },
-  { key: "/reports", icon: <FileTextOutlined />, label: <Link href="/reports">报告中心</Link>, perm: "report:export" }
+  { key: "/reports", icon: <FileTextOutlined />, label: <Link href="/reports">报告中心</Link>, perm: "report:export" },
+  { key: "/admin/reports", icon: <ScheduleOutlined />, label: <Link href="/admin/reports">报告调度</Link>, perm: "report:config" }
 ];
 
 interface Props {
