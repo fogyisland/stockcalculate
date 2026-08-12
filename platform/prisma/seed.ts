@@ -52,16 +52,16 @@ async function main() {
     });
   }
 
-  const passwordHash = await bcrypt.hash("admin", 10);
+  const adminPasswordHash = await bcrypt.hash("admin", 10);
   const adminRole = await prisma.role.findUnique({ where: { code: "admin" } });
   if (!adminRole) throw new Error("admin role not found");
 
   const admin = await prisma.user.upsert({
     where: { username: "admin" },
-    update: { passwordHash, isActive: true },
+    update: { passwordHash: adminPasswordHash, isActive: true },
     create: {
       username: "admin",
-      passwordHash,
+      passwordHash: adminPasswordHash,
       displayName: "系统管理员",
       isActive: true
     }
@@ -71,6 +71,28 @@ async function main() {
     where: { userId_roleId: { userId: admin.id, roleId: adminRole.id } },
     update: {},
     create: { userId: admin.id, roleId: adminRole.id }
+  });
+
+  // T8 E2E: seed a viewer test user
+  const viewerPasswordHash = await bcrypt.hash("viewer", 10);
+  const viewerRole = await prisma.role.findUnique({ where: { code: "viewer" } });
+  if (!viewerRole) throw new Error("viewer role not found");
+
+  const viewer = await prisma.user.upsert({
+    where: { username: "viewer" },
+    update: { passwordHash: viewerPasswordHash, isActive: true },
+    create: {
+      username: "viewer",
+      passwordHash: viewerPasswordHash,
+      displayName: "访客",
+      isActive: true
+    }
+  });
+
+  await prisma.userRole.upsert({
+    where: { userId_roleId: { userId: viewer.id, roleId: viewerRole.id } },
+    update: {},
+    create: { userId: viewer.id, roleId: viewerRole.id }
   });
 
   console.log("seed done");
