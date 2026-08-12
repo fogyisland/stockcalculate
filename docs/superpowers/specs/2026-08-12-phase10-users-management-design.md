@@ -67,10 +67,10 @@ Phase 1 已经落地了完整的 RBAC 数据模型（`User` / `Role` / `Permissi
 
 ### 4.1 `/users` 页面
 
-- 表格列：用户名、displayName、email、状态（active / disabled）、角色 tags、操作（下拉：编辑 / 重置密码 / 删除）
+- 表格列：用户名、displayName、email、状态（Switch 组件，切换 isActive）、角色 tags、操作（下拉：编辑 / 重置密码 / 删除）
 - 表头：「+ 新建用户」按钮
 - 状态筛选：active / disabled / 全部
-- 「编辑」Modal：displayName / email / isActive / 角色（多选 checkbox，从 `GET /api/admin/roles` 拉已 seed 的 3 个角色）
+- 「编辑」Modal：displayName / email / 角色（多选 checkbox，从 `GET /api/admin/roles` 拉已 seed 的 3 个角色）。**isActive 在表格 Switch 直接切换，不进 Modal**。
 - 「重置密码」Modal：新密码（admin 直接覆盖，不验证旧密码）
 - 「删除」Popconfirm：需输用户名确认（防止误删）
 - 空态：「还没有用户」+「+ 新建用户」按钮
@@ -78,8 +78,8 @@ Phase 1 已经落地了完整的 RBAC 数据模型（`User` / `Role` / `Permissi
 
 ### 4.2 `/me` 页面
 
-- 顶部 info 卡片：用户名 / displayName / email / 角色 tags / 创建时间（只读）
-- 三段独立表单：
+- 顶部 info 卡片（只读）：用户名 / displayName / email / 角色 tags / 创建时间
+- 两块独立表单：
   1. **基本资料**：displayName + email（两个字段，PATCH `/api/me`）
   2. **修改密码**：当前密码 + 新密码 + 确认新密码（POST `/api/me/password`）
 - 顶部右上角 `UserMenu` 现有下拉里增加「个人资料」项 → 跳 `/me`
@@ -90,8 +90,8 @@ Phase 1 已经落地了完整的 RBAC 数据模型（`User` / `Role` / `Permissi
 |---|---|
 | `/users` 页 | `requirePermission("admin:user")` — 无权限跳 `/dashboard` |
 | `/api/admin/users/*` | `requirePermission("admin:user")` — 抛 Error → 500（接受现状） |
-| `/me` 页 | `getCurrentUser()` — 未登录跳 `/login` |
-| `/api/me/*` | `getCurrentUser()` — 未登录抛 Error → 500（接受现状） |
+| `/me` 页 | `getCurrentUser()` — `null` 跳 `/login` |
+| `/api/me/*` | `getCurrentUser()` — `null` 返回 `NextResponse.json({error:"unauthorized"}, {status:401})` |
 
 ## 5. 数据模型
 
@@ -162,9 +162,9 @@ model User {
 ```json
 { "displayName": "新名", "email": "x@y", "isActive": false, "roles": ["viewer"] }
 ```
-**校验**：roles 必须是已 seed 的角色 code 数组。**禁止改 username**（业务不变；如要改请删了重建）。
+**校验**：roles 必须是已 seed 的角色 code 数组。**禁止改 username**（若 body 含 `username` 字段，返回 400 `{error:"username immutable"}`）。**禁止改 password**（走 6.5 `/password` 端点）。
 **Response 200**: 更新后的 user 对象。
-**错误**：404 用户不存在；400 角色不存在；500 默认。
+**错误**：400 username 不可改 / 角色不存在；404 用户不存在；500 默认。
 
 ### 6.4 `DELETE /api/admin/users/[id]`
 
@@ -188,7 +188,7 @@ model User {
 
 ### 6.6 `GET /api/me`
 
-**Auth**: `getCurrentUser()`（未登录抛 Error → 500）
+**Auth**: `getCurrentUser()` — `null` 返回 401（结构化）
 **Response 200**:
 ```json
 {
@@ -203,25 +203,25 @@ model User {
 
 ### 6.7 `PATCH /api/me`
 
-**Auth**: `getCurrentUser()`
+**Auth**: `getCurrentUser()` — `null` 返回 401
 **Request**（部分字段皆可）：
 ```json
 { "displayName": "改名", "email": "x@y.com" }
 ```
-**校验**：email 简单正则 `/^[^@\s]+@[^@\s]+\.[^@\s]+$/`。
+**校验**：email 简单正则 `/^[^@\s]+@[^@\s]+\.[^@\s]+$/`。username 不允许修改。
 **Response 200**: 更新后的 user 对象。
-**错误**：400 email 格式 / 500 默认。
+**错误**：400 email 格式 / 401 未登录 / 500 默认。
 
 ### 6.8 `POST /api/me/password`
 
-**Auth**: `getCurrentUser()`
+**Auth**: `getCurrentUser()` — `null` 返回 401
 **Request**:
 ```json
 { "currentPassword": "当前", "newPassword": "新密码" }
 ```
 **校验**：`verifyPassword(currentPassword, user.passwordHash)` 必须通过；newPassword 长度 ≥ 6。
 **Response 200**: `{ "ok": true }`
-**错误**：400 当前密码错误 / 长度不足 / 500 默认。
+**错误**：400 当前密码错误 / 长度不足 / 401 未登录 / 500 默认。
 **副作用**：成功后 `prisma.session.deleteMany({ where: { userId } })`，踢掉该用户所有会话（包括自己），下次请求会重新登录。
 
 ### 6.9 辅助 `GET /api/admin/roles`
@@ -240,17 +240,24 @@ model User {
 
 ## 7. 错误处理
 
-**接受 Phase 8 现状**：所有 `requirePermission` / `getCurrentUser` 失败的 API 端点返回 500（Next.js 默认错误边界）。**Phase 10c 统一错误中间件**时再收敛。
+**两套错误模式**：
+
+1. **`/api/admin/*` 路由**：使用 `requirePermission("admin:user")`，未登录/无权限时抛 Error → Next.js 默认 500（**Phase 8 现状，接受**；Phase 10c 收敛）。
+2. **`/api/me/*` 路由**：使用 `getCurrentUser()` 返回 null 时**直接结构化返回 401**（比 throw 更自然，因为 `getCurrentUser` 本就返回 null 不是 throw）。
 
 UI 层的错误反馈：用 antd `message.error(e.error ?? "...")`。表单字段级校验用 antd `Form` 自带校验规则。
 
-**业务保护错误码（自服务 / admin 都需要结构化返回 400）**：
+**业务保护错误码（必须结构化返回 400，不走 throw）**：
 - 用户名重复
 - 当前密码错误
 - 删除自己
 - 删除最后一个 admin
+- username 在 PATCH 不可改
+- email 格式不合法
+- password 长度不足
+- 角色 code 不在 seed 列表
 
-这些不走 throw，由路由 try/catch 后返回 `NextResponse.json({error}, {status: 400})`。
+这些由路由 try/catch 后返回 `NextResponse.json({error}, {status: 400})`。
 
 ## 8. 测试
 
@@ -319,6 +326,8 @@ platform/prisma/seed.ts                           # 无 schema 改动，但 READ
 - ✅ 无占位符 / TBD / TODO
 - ✅ API 合约 section 6 与组件 section 4 一致
 - ✅ 范围聚焦（10a 仅 User CRUD + 自服务；Role / 审计 / 邮件重置明确非目标）
-- ✅ 错误码歧义消除：所有 throw 都明确说明去向（500 接受 / 400 结构化）
-- ✅ 与 Phase 8 现状对齐（接受 500，不引入新错误范式）
+- ✅ 错误码歧义消除：admin 路由走 500（Phase 8 现状），/api/me 路由走 401（getCurrentUser 自然返回 null）
+- ✅ username/password 在 PATCH 中明确禁止（无歧义）
+- ✅ isActive 在表格 Switch 而非 Modal 中切换（消除 UI 重复）
+- ✅ 与 Phase 8 现状对齐（admin 接受 500，不引入新错误范式）
 - ✅ 文件清单完整（10 新建 + 3 修改，无遗漏）
