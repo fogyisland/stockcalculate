@@ -1,0 +1,123 @@
+import { NextRequest, NextResponse } from "next/server";
+import { CronExpressionParser } from "cron-parser";
+import { requirePermission } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { REPORT_TYPES } from "@/lib/report-types";
+import { validateReportParams } from "@/lib/report-params";
+
+export const runtime = "nodejs";
+
+export async function GET(req: NextRequest) {
+  await requirePermission("report:config");
+  const url = new URL(req.url);
+  const type = url.searchParams.get("type");
+  const page = Math.max(1, parseInt(url.searchParams.get("page") ?? "1", 10));
+  const limit = Math.min(100, Math.max(1, parseInt(url.searchParams.get("limit") ?? "20", 10)));
+
+  // MySQL 不支持 Prisma JSON path filter; fetch all then JS-filter by params.type
+  const all = await prisma.collectionJob.findMany({
+    where: { taskName: "report" },
+    orderBy: { id: "desc" },
+  });
+  const filtered = type ? all.filter(j => (j.params as any)?.type === type) : all;
+  const total = filtered.length;
+  const skip = (page - 1) * limit;
+  const jobs = filtered.slice(skip, skip + limit);
+
+  return NextResponse.json({
+    jobs: jobs.map(j => toSummary(j)),
+    total,
+  });
+}
+
+export async function POST(req: NextRequest) {
+  await requirePermission("report:config");
+  const body = (await req.json().catch(() => null)) as {
+    type?: string;
+    cron?: string;
+    params?: unknown;
+  } | null;
+  if (!body) {
+    return NextResponse.json({ error: "invalid request" }, { status: 400 });
+  }
+
+  const type = body.type;
+  if (!type || !REPORT_TYPES.includes(type as any)) {
+    return NextResponse.json({ error: "unknown report type" }, { status: 400 });
+  }
+  const cron = body.cron;
+  if (typeof cron !== "string" || cron.length === 0 || cron.length > 100) {
+    return NextResponse.json({ error: "invalid cron expression" }, { status: 400 });
+  }
+  try {
+    CronExpressionParser.parse(cron);
+  } catch {
+    return NextResponse.json({ error: "invalid cron expression" }, { status: 400 });
+  }
+
+  const validated = validateReportParams(type as any, body.params);
+  if (!validated.ok) {
+    return NextResponse.json({ error: "invalid params", field: validated.field }, { status: 400 });
+  }
+
+  // watchlist_snapshot ownerUserId 必须存在
+  if (type === "watchlist_snapshot") {
+    const ws = validated.value as { type: "watchlist_snapshot"; ownerUserId?: string };
+    if (ws.ownerUserId) {
+      const u = await prisma.user.findUnique({ where: { id: parseInt(ws.ownerUserId, 10) } });
+      if (!u) {
+        return NextResponse.json({ error: "owner not found" }, { status: 400 });
+      }
+    }
+  }
+
+  // market_summary date 必须 <= 今日 (Asia/Shanghai)
+  if (type === "market_summary") {
+    const ms = validated.value as { type: "market_summary"; date?: string };
+    if (ms.date) {
+      const tzOffset = 8 * 60;
+      const today = new Date(Date.now() + tzOffset * 60_000).toISOString().slice(0, 10);
+      if (ms.date > today) {
+        return NextResponse.json({ error: "date cannot be in the future" }, { status: 400 });
+      }
+    }
+  }
+
+  const job = await prisma.collectionJob.create({
+    data: {
+      taskName: "report",
+      trigger: "scheduled",
+      status: "pending",
+      cron,
+      scheduledAt: CronExpressionParser.parse(cron).next().toDate(),
+      logTail: "",
+      params: validated.value as any,
+    },
+  });
+
+  return NextResponse.json({ job: toRecord(job) }, { status: 201 });
+}
+
+function toRecord(row: any) {
+  return {
+    id: row.id,
+    taskName: row.taskName,
+    type: (row.params as any)?.type ?? null,
+    status: row.status,
+    trigger: row.trigger,
+    cron: row.cron,
+    params: row.params,
+    artifactPath: row.artifactPath,
+    artifactSize: row.artifactSize,
+    artifactMime: row.artifactMime,
+    error: row.error,
+    scheduledAt: row.scheduledAt?.toISOString() ?? null,
+    startedAt: row.startedAt?.toISOString() ?? null,
+    finishedAt: row.finishedAt?.toISOString() ?? null,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+function toSummary(row: any) {
+  return { ...toRecord(row), createdBy: null };
+}
