@@ -93,10 +93,17 @@ model CollectionJob {
   logTail     String    @db.Text
   createdAt   DateTime  @default(now())
 
-  logs        CollectionLog[]
+  // 新增 4 列:
+  params       Json?
+  artifactPath String?  @db.VarChar(512)
+  artifactSize Int?
+  artifactMime String?  @db.VarChar(128)
+
+  logs CollectionLog[]
 
   @@index([status, scheduledAt])
   @@index([taskName, status])
+  @@index([taskName, status, createdAt(sort: Desc)])
 }
 
 model CollectionLog {

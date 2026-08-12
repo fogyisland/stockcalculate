@@ -9,7 +9,8 @@ const PERMISSIONS = [
   { code: "backtest:run", name: "运行回测" },
   { code: "factor:run", name: "运行因子分析" },
   { code: "realtime:read", name: "查看实时行情" },
-  { code: "report:export", name: "导出报告" },
+  { code: "report:export", name: "浏览与下载报告" },
+  { code: "report:config", name: "配置报告调度" },
   { code: "job:run", name: "触发采集任务" },
   { code: "admin:user", name: "管理用户" },
   { code: "admin:role", name: "管理角色" }
@@ -18,7 +19,7 @@ const PERMISSIONS = [
 const ROLE_PERMS: Record<string, string[]> = {
   admin: PERMISSIONS.map(p => p.code),
   researcher: ["data:read", "screener:run", "backtest:run", "factor:run", "report:export"],
-  viewer: ["data:read", "realtime:read"]
+  viewer: ["data:read", "realtime:read", "report:export"]
 };
 
 async function main() {
