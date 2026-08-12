@@ -8,6 +8,7 @@ import {
   getSessionToken
 } from "./session";
 import type { AuthUser } from "@/types/auth";
+import { UnauthorizedError, ForbiddenError } from "./api-error";
 
 export async function getUserPermissions(
   userId: number
@@ -103,10 +104,10 @@ export async function logout(): Promise<void> {
 export async function requirePermission(code: string): Promise<AuthUser> {
   const user = await getCurrentUser();
   if (!user) {
-    throw new Error("unauthorized");
+    throw new UnauthorizedError();
   }
   if (!user.permissions.includes(code)) {
-    throw new Error("forbidden");
+    throw new ForbiddenError(`missing permission: ${code}`);
   }
   return user;
 }

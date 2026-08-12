@@ -16,7 +16,7 @@ export function middleware(req: NextRequest) {
 
   if (!hasSession) {
     if (pathname.startsWith("/api/")) {
-      return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+      return NextResponse.json({ error: "unauthorized", code: "unauthorized" }, { status: 401 });
     }
     const url = req.nextUrl.clone();
     url.pathname = "/login";
