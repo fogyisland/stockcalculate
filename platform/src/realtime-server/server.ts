@@ -65,10 +65,20 @@ async function main(): Promise<void> {
 
   bridge.start();
 
-  const httpServer = http.createServer((req, res) => {
+  const httpServer = http.createServer(async (req, res) => {
     if (req.url === "/healthz") {
       res.writeHead(200, { "Content-Type": "text/plain" });
       res.end("ok");
+      return;
+    }
+    if (req.url?.startsWith("/snapshot")) {
+      const url = new URL(req.url, "http://localhost");
+      const codes = (url.searchParams.get("codes") ?? "")
+        .split(",")
+        .filter((c) => /^\d{6}$/.test(c));
+      const snap = subs.snapshotForCodes(codes); // new method
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ quotes: snap }));
       return;
     }
     res.writeHead(404);

@@ -627,6 +627,44 @@ export class DataService {
     return { total, items };
   }
 
+  /**
+   * Top N stocks by latest-trading-day 成交额. Uses a DuckDB QUALIFY/ROW_NUMBER
+   * CTE to pick each code's most recent row's `amount`, then ORDER BY DESC.
+   * Pure read; safe to cache the result for ~5 minutes.
+   *
+   * Daily parquet `code` column stores `<exchange>.<6-digit>` (e.g. `sh.600000`);
+   * strip the prefix so callers see bare 6-digit codes that match the API
+   * surface (and the UserWatchlist code column).
+   */
+  async getTopByAmount(n: number): Promise<string[]> {
+    await this.ensureReady();
+    const { conn } = this.state!;
+    // Validate n: must be a positive finite number. The brief originally used
+    // `Math.max(1, Math.floor(n))`, which silently coerces NaN/undefined/
+    // negative/infinite values to 1 instead of failing loudly. Reject invalid
+    // input so callers can't generate unsafe SQL via interpolation.
+    if (!Number.isFinite(n) || n <= 0) {
+      throw new RangeError(`getTopByAmount: n must be a positive finite number, got ${n}`);
+    }
+    const limit = Math.floor(n);
+    // Glob: every daily code file, skip _progress.parquet (different schema).
+    const dailyGlob = "../data/daily/[0-9]*.parquet";
+    const sql = `
+      SELECT regexp_replace(code, '^[a-z]+\\.', '') AS code
+      FROM read_parquet('${dailyGlob}')
+      WHERE amount IS NOT NULL
+      QUALIFY ROW_NUMBER() OVER (PARTITION BY code ORDER BY date DESC) = 1
+      ORDER BY amount DESC
+      LIMIT ${limit}
+    `;
+    const reader = await conn.runAndReadAll(sql);
+    const codes: string[] = [];
+    for (const row of reader.getRows()) {
+      codes.push(String(row[0]));
+    }
+    return codes;
+  }
+
   async getProgress(dir: ProgressDir): Promise<ProgressInfo> {
     await this.ensureReady();
     const dirAbs = path.join(DATA_DIR, dir);
