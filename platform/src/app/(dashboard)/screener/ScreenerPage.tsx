@@ -16,12 +16,14 @@ import {
   Space,
   Switch,
   Table,
+  Tabs,
   Tag,
   Typography,
   message,
 } from "antd";
 import type { TableProps } from "antd";
 import type { ScreenFilter, ScreenRow, SortSpec } from "@/lib/data-service";
+import { MeiHuaPage } from "./MeiHuaPage";
 
 /**
  * Sentinel for the "不限" option of the radio groups. antd treats `undefined`
@@ -389,6 +391,26 @@ function RangeField({
 }
 
 export function ScreenerPage() {
+  return (
+    <Tabs
+      defaultActiveKey="tech"
+      items={[
+        {
+          key: "tech",
+          label: "技术选股",
+          children: <TechnicalScreener />,
+        },
+        {
+          key: "meihua",
+          label: "梅花选股",
+          children: <MeiHuaPage />,
+        },
+      ]}
+    />
+  );
+}
+
+export function TechnicalScreener() {
   const router = useRouter();
   const [form] = Form.useForm<FormValues>();
   const [industries, setIndustries] = useState<string[]>([]);
