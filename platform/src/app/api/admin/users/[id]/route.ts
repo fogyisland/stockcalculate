@@ -31,6 +31,9 @@ export async function PATCH(req: NextRequest, ctx: Params) {
   if ("password" in body && body.password !== undefined) {
     return NextResponse.json({ error: "use /password endpoint" }, { status: 400 });
   }
+  if (typeof body.isActive === "boolean" && body.isActive === false && id === me.id) {
+    return NextResponse.json({ error: "cannot disable self" }, { status: 400 });
+  }
 
   const existing = await prisma.user.findUnique({
     where: { id },
