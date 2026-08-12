@@ -1,24 +1,27 @@
 /**
  * Realtime WS bridge server. Runs on port 9002.
  *
- * Responsibilities (this task: skeleton + auth only):
- *   - HTTP server with WS upgrade
+ * Responsibilities:
+ *   - HTTP server with WS upgrade + /healthz probe
  *   - Validate session cookie + permissions before upgrade accepted
- *   - Stub: accepts subscribe/unsubscribe, echoes nothing yet
- *
- * Task 4 adds: subscription manager, Python bridge, fan-out.
+ *   - Track per-client subscriptions via SubscriptionManager
+ *   - Mirror global subscription union to the Python akshare daemon via PythonBridge
+ *   - Fan out Python 'update' messages to interested clients
+ *   - Send a snapshot + status message to each new client on connect
  */
 import http from "http";
 import { PrismaClient } from "@prisma/client";
 import { WebSocketServer, type WebSocket } from "ws";
 import { validateSessionCookie } from "./auth";
-import type { ClientMessage, ServerMessage } from "./types";
+import { SubscriptionManager } from "./subscription-manager";
+import { PythonBridge } from "./python-bridge";
+import { isTradingTime, nowShanghaiMs } from "@/lib/is-trading-time";
+import type { ClientMessage, ServerMessage, Quote } from "./types";
 
 const PORT = Number(process.env.REALTIME_PORT ?? 9002);
-
 const log = {
-  info: (msg: string) => console.log(`[realtime] ${msg}`),
-  warn: (msg: string) => console.warn(`[realtime] ${msg}`),
+  info: (m: string) => console.log(`[realtime] ${m}`),
+  warn: (m: string) => console.warn(`[realtime] ${m}`),
 };
 
 interface AuthedSocket extends WebSocket {
@@ -27,15 +30,42 @@ interface AuthedSocket extends WebSocket {
 }
 
 function send(ws: WebSocket, msg: ServerMessage): void {
-  if (ws.readyState === ws.OPEN) {
-    ws.send(JSON.stringify(msg));
-  }
+  if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
+}
+
+function statusMessage(): ServerMessage {
+  const trading = isTradingTime();
+  return {
+    type: "status",
+    trading,
+    serverTime: new Date().toISOString(),
+    reason: trading ? null : "非交易时段",
+  };
 }
 
 async function main(): Promise<void> {
   const prisma = new PrismaClient();
+  const subs = new SubscriptionManager();
+  const bridge = new PythonBridge();
+
+  bridge.onQuote((msg) => {
+    if (msg.type === "update") {
+      subs.setLastQuotes(msg.quotes);
+      subs.forEachClientInterest(msg.quotes, send);
+    }
+  });
+
+  // Whenever the global union of subscriptions changes, push it to the
+  // Python daemon so it knows which codes to poll.
+  // Register BEFORE bridge.start() so an early union update from an
+  // early-subscribing client is not lost (the handler list must already exist).
+  subs.onUnionChange((union) => {
+    bridge.setSubscriptions(union);
+  });
+
+  bridge.start();
+
   const httpServer = http.createServer((req, res) => {
-    // Health check endpoint for the dev startup probe
     if (req.url === "/healthz") {
       res.writeHead(200, { "Content-Type": "text/plain" });
       res.end("ok");
@@ -44,6 +74,7 @@ async function main(): Promise<void> {
     res.writeHead(404);
     res.end();
   });
+
   const wss = new WebSocketServer({ noServer: true });
 
   httpServer.on("upgrade", async (req, socket, head) => {
@@ -67,12 +98,12 @@ async function main(): Promise<void> {
 
   wss.on("connection", (ws: WebSocket) => {
     const authed = ws as AuthedSocket;
-    send(ws, {
-      type: "status",
-      trading: false, // Task 4 wires the real isTradingTime call
-      serverTime: new Date().toISOString(),
-      reason: "skeleton — Task 3",
-    });
+    subs.addClient(ws);
+    log.info(`user ${authed.userId} (${authed.username}) connected`);
+
+    send(ws, statusMessage());
+    const snapshot = subs.snapshotForClient(ws);
+    send(ws, { type: "snapshot", quotes: snapshot });
 
     ws.on("message", (raw) => {
       let msg: ClientMessage;
@@ -82,25 +113,28 @@ async function main(): Promise<void> {
         send(ws, { type: "error", message: "invalid json" });
         return;
       }
-      if (msg.action === "subscribe" || msg.action === "unsubscribe") {
-        // Task 4 will route these to the subscription manager.
-        // For now, just ack.
-        log.info(`user ${authed.userId} (${authed.username}) ${msg.action} ${msg.codes.length} codes`);
-      }
+      if (msg.action === "subscribe") subs.subscribe(ws, msg.codes);
+      else if (msg.action === "unsubscribe") subs.unsubscribe(ws, msg.codes);
     });
 
     ws.on("close", () => {
+      subs.removeClient(ws);
       log.info(`user ${authed.userId} disconnected`);
     });
   });
 
-  httpServer.listen(PORT, () => {
-    log.info(`realtime-server listening on :${PORT}`);
-  });
+  // Push a status refresh every 60s so off-hours clients learn about state changes
+  const statusInterval = setInterval(() => {
+    const status = statusMessage();
+    for (const ws of wss.clients) send(ws, status);
+  }, 60_000);
 
-  // Graceful shutdown on SIGINT/SIGTERM
+  httpServer.listen(PORT, () => log.info(`listening on :${PORT}`));
+
   const shutdown = async () => {
     log.info("shutting down");
+    clearInterval(statusInterval);
+    bridge.stop();
     wss.close();
     httpServer.close();
     await prisma.$disconnect();
