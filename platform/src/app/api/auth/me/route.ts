@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/auth";
+import { getCurrentUser, getUserPermissions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 
 export const runtime = "nodejs";
@@ -43,23 +43,19 @@ export async function PATCH(req: NextRequest) {
     await prisma.user.update({ where: { id: me.id }, data });
   }
 
-  const updated = await prisma.user.findUnique({
-    where: { id: me.id },
-    select: { id: true, username: true, displayName: true, email: true }
-  });
+  const updated = await getCurrentUser();
   if (!updated) {
     return NextResponse.json({ error: "user not found" }, { status: 404 });
   }
 
-  const { permissions, roles } = await import("@/lib/auth").then(m =>
-    m.getUserPermissions(updated.id)
-  );
+  const { permissions, roles } = await getUserPermissions(updated.id);
   return NextResponse.json({
     user: {
       id: updated.id,
       username: updated.username,
       displayName: updated.displayName,
       email: updated.email,
+      createdAt: updated.createdAt,
       permissions,
       roles
     }

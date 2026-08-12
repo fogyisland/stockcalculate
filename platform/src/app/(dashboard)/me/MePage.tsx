@@ -72,12 +72,16 @@ export function MePage({ user }: Props) {
         <Descriptions column={1} size="small">
           <Descriptions.Item label="用户名">{user.username}</Descriptions.Item>
           <Descriptions.Item label="displayName">{user.displayName ?? "—"}</Descriptions.Item>
+          <Descriptions.Item label="email">{user.email ?? "—"}</Descriptions.Item>
           <Descriptions.Item label="角色">
             <Space size={4}>
               {user.roles.map(r => (
                 <span key={r} style={{ background: "#e6f4ff", color: "#1677ff", padding: "2px 8px", borderRadius: 4 }}>{r}</span>
               ))}
             </Space>
+          </Descriptions.Item>
+          <Descriptions.Item label="创建时间">
+            {new Date(user.createdAt).toLocaleString("zh-CN")}
           </Descriptions.Item>
         </Descriptions>
       </Card>

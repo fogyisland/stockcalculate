@@ -53,6 +53,8 @@ export async function getCurrentUser(): Promise<AuthUser | null> {
     id: session.user.id,
     username: session.user.username,
     displayName: session.user.displayName,
+    email: session.user.email,
+    createdAt: session.user.createdAt.toISOString(),
     permissions,
     roles
   };
@@ -83,6 +85,8 @@ export async function login(username: string, password: string): Promise<AuthUse
     id: user.id,
     username: user.username,
     displayName: user.displayName,
+    email: user.email,
+    createdAt: user.createdAt.toISOString(),
     permissions,
     roles
   };
