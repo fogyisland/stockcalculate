@@ -6,16 +6,15 @@ endpoint can't break the pipeline. A retry/backoff wraps every akshare
 call because the corporate proxy occasionally drops connections to
 specific eastmoney subdomains.
 
-Writes only to MySQL tables that exist under the ``stock_platform`` DB
-(Task 1 created 9 tables; ``daily_factor_raw`` and
-``eastmoney_aux_factors`` are created on first call by
-``_ensure_daily_factor_raw`` since the brief requires raw factor-value
-storage that Task 4 reads back).
+Writes only to Prisma-managed tables (Task 1 + Phase 11 init created the
+schema; Task 2 review added the ``DailyFactor`` table for raw factor
+storage with camelCase columns and the 3-tuple PK the spec mandates).
 
-GC-1: every row's ``trade_date`` equals the input ``date`` arg, never
-auto-filled with today's date. Where a Chinese-source timestamp is
-available (announcements), it is stored AS-IS, but the row's PK uses the
-input date so the T-day fact is keyed by the trading date.
+GC-1: every row's ``tradeDate`` equals the input ``date`` arg, never
+auto-filled with today's date. Date-only upstream sources (announcements)
+are attributed to the *next* trading day and the row carries a visible
+flag so downstream consumers can distinguish imputed rows from
+per-row-timestamped rows.
 """
 from __future__ import annotations
 
@@ -23,7 +22,7 @@ import logging
 import re
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import akshare as ak
@@ -39,8 +38,6 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s | %(message)s",
 )
 log = logging.getLogger("factor_pipeline.ingest")
-
-_RAW_TABLE_ENSURED = False
 
 
 # ---------------------------------------------------------------------------
@@ -96,33 +93,46 @@ def _safe_float(v) -> float | None:
     return x
 
 
-def _ensure_raw_factor_table() -> None:
-    """Create ``daily_factor_raw`` once per process — Phase 11 raw-value store.
+# ---------------------------------------------------------------------------
+# trade-calendar cache for next-trading-day resolution (announcements T+1)
+# ---------------------------------------------------------------------------
 
-    Schema mirrors the brief's intent: ``(trade_date, code, factor_name)``
-    with a single ``factor_value`` placeholder (``factor_zscore`` is left for
-    Task 4 to overwrite after computing Z-scores). The table is consistent
-    with the camelCase column convention used by Prisma in schema.prisma
-    (single-word columns stay lower-case here because the PK is a 3-tuple
-    and there's no Prisma model to align with — Task 4 will reference
-    these names directly).
-    """
-    global _RAW_TABLE_ENSURED
-    if _RAW_TABLE_ENSURED:
-        return
-    execute(
-        """
-        CREATE TABLE IF NOT EXISTS daily_factor_raw (
-            trade_date   VARCHAR(8)  NOT NULL,
-            code         VARCHAR(10) NOT NULL,
-            factor_name  VARCHAR(64) NOT NULL,
-            factor_value DOUBLE       NULL,
-            factor_zscore DOUBLE       NULL,
-            PRIMARY KEY (trade_date, code, factor_name)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-        """
-    )
-    _RAW_TABLE_ENSURED = True
+_TRADING_DAYS: list[str] | None = None  # sorted list of YYYYMMDD strings
+
+
+def _load_trading_days() -> list[str]:
+    global _TRADING_DAYS
+    if _TRADING_DAYS is not None:
+        return _TRADING_DAYS
+    df = _retry(ak.tool_trade_date_hist_sina)
+    if df is None or df.empty:
+        # Fallback: weekday-only calendar (skips weekends, ignores holidays).
+        # Never silently produce the wrong date for unknown days.
+        log.warning(
+            "trade calendar unavailable; falling back to weekday-only resolution"
+        )
+        days: list[str] = []
+        cur = datetime(2024, 1, 1)
+        end = datetime(2027, 12, 31)
+        while cur <= end:
+            if cur.weekday() < 5:
+                days.append(cur.strftime("%Y%m%d"))
+            cur += timedelta(days=1)
+        _TRADING_DAYS = days
+        return _TRADING_DAYS
+    _TRADING_DAYS = [
+        d.strftime("%Y%m%d") for d in pd.to_datetime(df.iloc[:, 0]).dt.date
+    ]
+    return _TRADING_DAYS
+
+
+def _next_trading_day(date_str: str) -> str | None:
+    """Return the next trading day strictly after ``date_str`` (YYYYMMDD)."""
+    days = _load_trading_days()
+    for d in days:
+        if d > date_str:
+            return d
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -168,17 +178,29 @@ def ingest_lhb(date: str) -> int:
 
 
 # ---------------------------------------------------------------------------
-# ingest_margin — stock_margin_szse + stock_margin_sse → daily_factor_raw
+# ingest_margin — stock_margin_szse + stock_margin_sse → dailyfactor
 # ---------------------------------------------------------------------------
+
+
+# Stable ASCII factor names mapped to the (Chinese-source) eastmoney columns.
+# These line up with the seed entries in factorcatalog where applicable and
+# otherwise use the same prefix convention as the column header (suffix _sh/_sz
+# marks the market). Task 4 will join on factorName = these values.
+MARGIN_FACTOR_MAP = {
+    "融资余额": "margin_balance",
+    "融券余量": "margin_short_volume",
+    "融券余额": "margin_short_balance",
+    "融券卖出额": "margin_short_sell",
+    "融资融券余额": "margin_total_balance",
+    "融资买入额": "margin_buy",
+}
 
 
 def _margin_rows(df, market: str) -> list[tuple]:
     """Map an eastmoney 融资融券 DataFrame to ``(value, factor_name)`` tuples.
 
     Eastmoney returns market-level aggregate totals; we capture the SH / SZ
-    totals into ``daily_factor_raw`` keyed by ``code = market``. Per-stock
-    margin is available via ``stock_margin_underlying_info_szse`` but lives in
-    a different endpoint family and is not used here.
+    totals into ``dailyfactor`` keyed by ``code = market``.
 
     On Windows the akshare-returned columns come back GBK-encoded; this
     function tolerates either encoding by trying both spellings.
@@ -208,13 +230,14 @@ def _margin_rows(df, market: str) -> list[tuple]:
     for col_name, val in parsed.items():
         if val is None:
             continue
-        out_rows.append((val, f"margin_{col_name}_{market}"))
+        # Stable ASCII factor_name (Task 4 joins on these literals).
+        factor = MARGIN_FACTOR_MAP.get(col_name, f"margin_{col_name}")
+        out_rows.append((val, f"{factor}_{market}"))
     return out_rows
 
 
 def ingest_margin(date: str) -> int:
     """两融余额(日级市场合计)。akshare: stock_margin_szse + stock_margin_sse."""
-    _ensure_raw_factor_table()
     rows: list[tuple] = []
 
     sz = _retry(ak.stock_margin_szse, date=date)
@@ -227,18 +250,18 @@ def ingest_margin(date: str) -> int:
     if rows:
         # On conflict, update value (idempotent re-run).
         executemany(
-            """INSERT INTO daily_factor_raw
-                  (trade_date, code, factor_name, factor_value, factor_zscore)
+            """INSERT INTO dailyfactor
+                  (tradeDate, code, factorName, factorValue, factorZscore)
                VALUES (%s, %s, %s, %s, %s)
                ON DUPLICATE KEY UPDATE
-                  factor_value = VALUES(factor_value)""",
+                  factorValue = VALUES(factorValue)""",
             rows,
         )
     return len(rows)
 
 
 # ---------------------------------------------------------------------------
-# ingest_sector — stock_board_industry_name_ths → daily_factor_raw
+# ingest_sector — stock_board_industry_name_ths → dailyfactor
 # ---------------------------------------------------------------------------
 
 
@@ -279,14 +302,13 @@ def _sector_spot_pct(symbol: str) -> float | None:
 
 
 def ingest_sector(date: str) -> int:
-    """板块行业名称 → ``daily_factor_raw`` per sector code (one row per sector).
+    """板块行业名称 → ``dailyfactor`` per sector code (one row per sector).
 
     Per-sector spot pct is **not** written here: it requires 90 sequential
     HTTP calls and is far slower than computing pct from constituents on the
     client side in Task 4. The 90-row ``sector_name`` sentinel provides the
     (date, code) spine for downstream joining.
     """
-    _ensure_raw_factor_table()
     name_map = _sector_name_map()
     if not name_map:
         return 0
@@ -296,11 +318,11 @@ def ingest_sector(date: str) -> int:
     ]
     if rows:
         executemany(
-            """INSERT INTO daily_factor_raw
-                  (trade_date, code, factor_name, factor_value, factor_zscore)
+            """INSERT INTO dailyfactor
+                  (tradeDate, code, factorName, factorValue, factorZscore)
                VALUES (%s, %s, %s, %s, %s)
                ON DUPLICATE KEY UPDATE
-                  factor_value = VALUES(factor_value)""",
+                  factorValue = VALUES(factorValue)""",
             rows,
         )
     return len(rows)
@@ -311,22 +333,37 @@ def ingest_sector(date: str) -> int:
 # ---------------------------------------------------------------------------
 
 
+# Sentinel returned by ingest_capital_flow when the upstream is unreachable.
+# Callers must distinguish this from a legitimate zero — a "legitimate zero"
+# of a fund-flow rank endpoint is impossible (full-market ranks always
+# return ~tens of rows on a working day).
+CAPIT_FLOW_UNREACHABLE = -1
+
+
 def ingest_capital_flow(date: str) -> int:
-    """主力资金 rank snapshot(全市场)→ ``daily_factor_raw`` per code.
+    """主力资金 rank snapshot(全市场)→ ``dailyfactor`` per code.
 
     akshare: ``stock_individual_fund_flow_rank(indicator='今日')``. This
     endpoint is hosted on ``push2.eastmoney.com`` and is frequently
-    unreachable through the corporate proxy. When the call fails we leave
-    ``daily_factor_raw`` untouched for this date and Task 4's Z-score
-    fallback will treat missing factors as the universe median.
+    unreachable through the corporate proxy. When the call fails, we
+    return ``CAPIT_FLOW_UNREACHABLE`` (``-1``) — a sentinel distinct from
+    a legitimate 0 — and log at CRITICAL severity. Downstream cron must
+    treat -1 as an alarm condition (zero rows written for a full-market
+    rank endpoint is not plausible on a working day).
 
-    Returns 0 on persistent failure (no rows written), matching the brief's
-    interface (caller can retry on a different network).
+    Returns:
+        int — rows written on success; ``CAPIT_FLOW_UNREACHABLE`` if
+        upstream is unreachable and no rows were written.
     """
-    _ensure_raw_factor_table()
     df = _retry(ak.stock_individual_fund_flow_rank, indicator="今日")
     if df is None or df.empty:
-        return 0
+        log.critical(
+            "capital_flow UNREACHABLE on date=%s — push2.eastmoney.com "
+            "returned 0 rows; no factor rows written (sentinel=%d).",
+            date,
+            CAPIT_FLOW_UNREACHABLE,
+        )
+        return CAPIT_FLOW_UNREACHABLE
 
     rows = []
     # Eastmoney occasionally renames these columns across versions.
@@ -351,78 +388,95 @@ def ingest_capital_flow(date: str) -> int:
         rows.append((date, code, "main_capital_flow_raw", val, None))
     if rows:
         executemany(
-            """INSERT INTO daily_factor_raw
-                  (trade_date, code, factor_name, factor_value, factor_zscore)
+            """INSERT INTO dailyfactor
+                  (tradeDate, code, factorName, factorValue, factorZscore)
                VALUES (%s, %s, %s, %s, %s)
                ON DUPLICATE KEY UPDATE
-                  factor_value = VALUES(factor_value)""",
+                  factorValue = VALUES(factorValue)""",
             rows,
         )
     return len(rows)
 
 
 # ---------------------------------------------------------------------------
-# ingest_us_futures — futures_global_spot_em → daily_factor_raw
+# ingest_us_futures — futures_foreign_hist (DATED history) → dailyfactor
 # ---------------------------------------------------------------------------
 
 
+# Symbol set on ``futures_foreign_hist``: returns dated daily history per
+# contract. We keep the 5 contracts most relevant to "US session" factors.
+# These are the symbols recognised by ``futures_foreign_commodity_subscribe_exchange_symbol``.
 _US_FUTURES_SYMBOL_KEEP = {
-    "US100", "US30", "US500", "NQ100", "CN00Y", "GC00Y", "CL00Y",
-    "ESmain", "NQmain", "YMmain",
+    "ES",  # E-mini S&P 500
+    "NQ",  # E-mini Nasdaq-100
+    "YM",  # E-mini Dow
+    "CL",  # WTI crude
+    "GC",  # Gold
 }
 
 
 def ingest_us_futures(date: str) -> int:
-    """美股期货(全球盘后 spot)→ ``daily_factor_raw`` 主指数/商品快照。
+    """美股期货隔夜表现(dated history)→ ``dailyfactor`` per symbol.
 
-    akshare: ``futures_global_spot_em()`` returns 600+ rows; we keep only the
-    major US index futures and a handful of commodities, identified by the
-    ``symbol`` column. ``date`` is the row key — the API itself only returns
-    current snapshot, so daily_history will need a different endpoint later.
+    The previous implementation called ``futures_global_spot_em()`` which
+    returns the **current** snapshot and ignores the ``date`` argument —
+    a re-run overwrote the previous day's values with live prices. Review
+    Finding 4: switched to ``futures_foreign_hist(symbol=...)`` which
+    returns genuinely dated history (e.g. ``CL`` goes back to 1996-08-13).
+
+    Symbol mapping (``futures_global_spot_em`` -> ``futures_foreign_hist``):
+        ``ESmain`` -> ``ES``
+        ``NQmain`` -> ``NQ``
+        ``YMmain`` -> ``YM``
+        ``CL00Y``  -> ``CL``
+        ``GC00Y``  -> ``GC``
+    The downstream ``factorName`` literal stays ``us_futures_overnight_raw``
+    so Task 4's join is unaffected; the ``code`` column is the canonical
+    sina contract symbol.
     """
-    _ensure_raw_factor_table()
-    df = _retry(ak.futures_global_spot_em)
-    if df is None or df.empty:
-        return 0
-
-    rows = []
-    sym_keys = ["代码", "symbol"]
-    pct_keys = ["涨跌幅", "pct_change", "f3"]
-    price_keys = ["最新价", "现价"]
-    for _, r in df.iterrows():
-        symbol = ""
-        for k in sym_keys:
-            if k in df.columns:
-                symbol = _safe_str(r.get(k))
-                if symbol:
-                    break
-        if not symbol or symbol not in _US_FUTURES_SYMBOL_KEEP:
+    rows: list[tuple] = []
+    for symbol in _US_FUTURES_SYMBOL_KEEP:
+        df = _retry(ak.futures_foreign_hist, symbol=symbol)
+        if df is None or df.empty:
+            log.warning("us_futures: empty history for symbol=%s", symbol)
             continue
+        # Find the row whose ``date`` column matches the requested YYYYMMDD.
+        if "date" not in df.columns:
+            log.warning("us_futures: 'date' column missing for %s", symbol)
+            continue
+        # Normalise both sides to YYYYMMDD for robust matching.
+        dates_norm = pd.to_datetime(df["date"]).dt.strftime("%Y%m%d")
+        match = df[dates_norm == date]
+        if match.empty:
+            log.warning(
+                "us_futures: no row for symbol=%s date=%s "
+                "(history starts %s, ends %s)",
+                symbol, date, dates_norm.iloc[0], dates_norm.iloc[-1],
+            )
+            continue
+        row = match.iloc[-1]
+        close = _safe_float(row.get("close"))
+        # Overnight pct change: (today_close - prev_close) / prev_close.
+        prev_close = None
+        prev_idx = match.index[0] - 1
+        if prev_idx >= 0:
+            prev_close = _safe_float(df.iloc[prev_idx].get("close"))
         pct = None
-        for k in pct_keys:
-            if k in df.columns:
-                pct = _safe_float(r.get(k))
-                if pct is not None:
-                    break
-        rows.append((date, symbol, "us_futures_overnight_raw", pct, None))
+        if close is not None and prev_close not in (None, 0):
+            pct = (close - prev_close) / prev_close * 100.0
 
-        # also a price snapshot for downstream factor
-        price = None
-        for k in price_keys:
-            if k in df.columns:
-                price = _safe_float(r.get(k))
-                if price is not None:
-                    break
-        if price is not None:
-            rows.append((date, symbol, "us_futures_close_raw", price, None))
+        if pct is not None:
+            rows.append((date, symbol, "us_futures_overnight_raw", pct, None))
+        if close is not None:
+            rows.append((date, symbol, "us_futures_close_raw", close, None))
 
     if rows:
         executemany(
-            """INSERT INTO daily_factor_raw
-                  (trade_date, code, factor_name, factor_value, factor_zscore)
+            """INSERT INTO dailyfactor
+                  (tradeDate, code, factorName, factorValue, factorZscore)
                VALUES (%s, %s, %s, %s, %s)
                ON DUPLICATE KEY UPDATE
-                  factor_value = VALUES(factor_value)""",
+                  factorValue = VALUES(factorValue)""",
             rows,
         )
     return len(rows)
@@ -444,19 +498,43 @@ def _parse_hhmm(s: str) -> tuple[int, int] | None:
 
 
 def ingest_announcements(date: str) -> int:
-    """盘后公告(>= T 15:30)→ ``Announcement`` with jieba-classified type.
+    """盘后公告→ ``Announcement`` with jieba-classified type.
 
     akshare: ``stock_notice_report(date=date)`` (eastmoney push2 — flaky via
     corp proxy; on persistent failure, returns 0).
 
-    Column drift note (1.18.83): the function returns ``['代码','名称',
-    '公告标题','公告类型','公告日期','网址']`` — no ``公告时间`` and no
-    ``公告ID``. We synthesise a stable ID from (date, code, title-hash) and
-    record the row with the date-level timestamp ``YYYY-MM-DD``.
+    GC-1 anti-leakage (Review Finding 1): ``stock_notice_report`` 1.18.83
+    returns **date-only** granularity — no per-row publication time. We do
+    NOT synthesise 15:30:00 for every row, because that silently moves an
+    unknown-time row onto day T (the very leak GC-1 exists to prevent).
+    Instead, every date-only row is attributed to the **next trading day**
+    (T+1) — ``annTime`` is set to ``"<T+1-YYYY-MM-DD> 15:30:00"`` so the
+    row only enters a ``has_*_5d`` rolling window starting at T+1 or
+    later. The ``summary`` column carries the literal marker
+    ``"date-imputed to <T+1>"`` so downstream consumers can tell imputed
+    rows from per-row-timestamped rows.
+
+    AnnTime / summary format examples:
+      - ``annTime="2026-08-12 15:35:00", summary=""``  (genuine upstream time)
+      - ``annTime="2026-08-13 15:30:00", summary="date-imputed to 20260813"``
+        (date-only row attributed to T+1)
     """
     df = _retry(ak.stock_notice_report, date=date)
     if df is None or df.empty:
         return 0
+
+    # Pre-clean: remove any rows previously written for this ``date`` by
+    # an older ingest run. Old annIds used a row-index suffix; new annIds
+    # are content-deterministic, so the two don't dedupe at the PK. The
+    # upstream gives us the (date, code, title) tuple as ground truth, and
+    # for a given tuple there should be exactly ONE row.
+    execute(
+        """DELETE FROM announcement
+            WHERE annId LIKE %s""",
+        (f"em_{date}_%",),
+    )
+
+    next_td = _next_trading_day(date)
 
     rows: list[tuple] = []
     for idx, r in df.iterrows():
@@ -465,16 +543,36 @@ def ingest_announcements(date: str) -> int:
         if not (code and title):
             continue
         # Synthesise stable annId (no upstream 公告ID field).
-        ann_id = f"em_{date}_{code}_{idx}_{abs(hash(title)) % 10**8}"
-        ann_time_str = _safe_str(r.get("公告日期")) or date
-        # Normalise date/time for ann_time column: YYYY-MM-DD HH:MM:SS.
-        if " " not in ann_time_str and len(ann_time_str) >= 10:
-            ann_time_str = f"{ann_time_str} 15:30:00"  # unknown time -> use cutoff
-        # GC-1 guard: announcements published before 15:30 belong to T's
-        # session, not the T+1 prediction input — drop those.
-        hhmm = _parse_hhmm(ann_time_str)
-        if hhmm and hhmm < (15, 30):
-            continue
+        # Content-deterministic (no row index) so re-runs dedupe via the PK.
+        ann_id = f"em_{date}_{code}_{abs(hash(title)) % 10**10}"
+
+        raw_time = _safe_str(r.get("公告时间")) or _safe_str(r.get("公告日期"))
+        # Detect genuine row-level time (e.g. "2026-08-12 15:35:00" or
+        # "...T15:35:00..."): when a hh:mm pair is present, honour it.
+        hhmm = _parse_hhmm(raw_time) if raw_time else None
+        if hhmm is not None:
+            # GC-1: a per-row timestamp earlier than 15:30 means the
+            # announcement was published during T's session — it must not
+            # feed T's features. We drop the row (logged for traceability).
+            if hhmm < (15, 30):
+                log.info(
+                    "announcement dropped (intraday): code=%s hhmm=%02d:%02d title=%s",
+                    code, hhmm[0], hhmm[1], title[:30],
+                )
+                continue
+            ann_time_str = raw_time
+            summary_marker = ""
+        else:
+            # No per-row time. Attribute to NEXT trading day (T+1) so the
+            # row is information first usable on T+1 — never silently on T.
+            if next_td is None:
+                log.warning(
+                    "announcements: no next trading day after %s; dropping row", date
+                )
+                continue
+            ann_time_str = f"{next_td[:4]}-{next_td[4:6]}-{next_td[6:8]} 15:30:00"
+            summary_marker = f"date-imputed to {next_td}"
+
         ann_type, impact = classify(title)
         rows.append(
             (
@@ -483,7 +581,7 @@ def ingest_announcements(date: str) -> int:
                 ann_time_str,
                 ann_type,
                 title,
-                "",
+                summary_marker,
                 impact,
                 _now_naive(),
             )
@@ -500,40 +598,30 @@ def ingest_announcements(date: str) -> int:
 
 
 # ---------------------------------------------------------------------------
-# ingest_regulatory — eastmoney stock_circular_an / cninfo fallback
+# ingest_regulatory — cninfo direct POST (GC-3 waiver, see comment)
 # ---------------------------------------------------------------------------
 
 
 def _cninfo_category_query(
     date_str: str, category: str = "category_jgcs_szsh"
 ) -> list[dict]:
-    """Direct cninfo POST for a single trading date + category.
+    """Direct cninfo POST, paginated until exhausted.
 
-    The brief's ``stock_circular_an()`` no longer exists in akshare 1.18.83.
-    Cninfo exposes a JSON POST endpoint that accepts ``category`` (监管
-    措施 = ``category_jgcs_szsh``) and a ``seDate`` range. Returns a list of
-    dicts with keys ``secCode``, ``secName``, ``announcementTime``,
-    ``announcementTitle``.
+    The brief's ``stock_circular_an()`` no longer exists in akshare 1.18.83
+    — this is a deliberate **GC-3 waiver**: the user's design choice was
+    to POST cninfo directly rather than proxy through akshare. The endpoint
+    ``http://www.cninfo.com.cn/new/hisAnnouncement/query`` returns
+    announcements for the requested category (``category_jgcs_szsh`` =
+    监管措施) with per-row epoch-millisecond ``announcementTime``.
+
+    Pagination: the previous implementation hard-coded ``pageSize: 30``
+    which silently truncated high-volume regulatory days. We now loop
+    pages until ``totalPages`` is exhausted, capping at ``max_pages`` to
+    avoid infinite loops on a misbehaving server.
     """
     import requests
 
     url = "http://www.cninfo.com.cn/new/hisAnnouncement/query"
-    body = {
-        "stock": "",
-        "tabName": "fulltext",
-        "pageSize": 30,
-        "pageNum": 1,
-        "column": "szse",
-        "category": category,
-        "plate": "",
-        "seDate": f"{date_str[:4]}-{date_str[4:6]}-{date_str[6:8]}~"
-        f"{date_str[:4]}-{date_str[4:6]}-{date_str[6:8]}",
-        "searchkey": "",
-        "secid": "",
-        "sortName": "",
-        "sortType": "",
-        "isHLtitle": "true",
-    }
     headers = {
         "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
         "Origin": "http://www.cninfo.com.cn",
@@ -541,24 +629,58 @@ def _cninfo_category_query(
         "disclosure/list/search",
         "User-Agent": "Mozilla/5.0",
     }
-    try:
-        r = requests.post(url, data=body, headers=headers, timeout=10)
-        j = r.json()
-    except Exception as e:
-        log.warning("cninfo POST failed: %s", e)
-        return []
-    return j.get("announcements") or []
+    se_date = (
+        f"{date_str[:4]}-{date_str[4:6]}-{date_str[6:8]}~"
+        f"{date_str[:4]}-{date_str[4:6]}-{date_str[6:8]}"
+    )
+
+    all_items: list[dict] = []
+    max_pages = 50  # safety cap; 50 × 30 = 1500 rows is plenty for one day
+    page_num = 1
+    while page_num <= max_pages:
+        body = {
+            "stock": "",
+            "tabName": "fulltext",
+            "pageSize": 30,
+            "pageNum": page_num,
+            "column": "szse",
+            "category": category,
+            "plate": "",
+            "seDate": se_date,
+            "searchkey": "",
+            "secid": "",
+            "sortName": "",
+            "sortType": "",
+            "isHLtitle": "true",
+        }
+        try:
+            r = requests.post(url, data=body, headers=headers, timeout=10)
+            j = r.json()
+        except Exception as e:
+            log.warning("cninfo POST failed on page %d: %s", page_num, e)
+            break
+        items = j.get("announcements") or []
+        if not items:
+            break
+        all_items.extend(items)
+        total_pages = j.get("totalPages") or j.get("totalpages") or 0
+        try:
+            total_pages = int(total_pages)
+        except (TypeError, ValueError):
+            total_pages = 0
+        if page_num >= total_pages or total_pages == 0:
+            break
+        page_num += 1
+    return all_items
 
 
 def ingest_regulatory(date: str) -> int:
     """监管函/问询函:写入 ``RegulatoryEvent(event_type='regulatory_letter')``。
 
-    Substitution from the brief: the brief specifies
-    ``ak.stock_circular_an()`` which no longer exists in akshare 1.18.83.
-    We POST directly to cninfo's ``category_jgcs_szsh`` (监管措施) endpoint
-    for a single-day window. cninfo is reachable from this environment and
-    returns announcement title + secCode which is enough to populate
-    ``RegulatoryEvent``.
+    GC-3 waiver: this function POSTs cninfo directly because
+    ``ak.stock_circular_an()`` does not exist in akshare 1.18.83. The
+    substitution is documented in the design review as an explicit
+    user-approved GC-3 deviation.
     """
     items = _cninfo_category_query(date)
     if not items:
@@ -624,9 +746,6 @@ def ingest_monitor_list() -> int:
 
 def _zt_breach_count(zt_df: pd.DataFrame, threshold: float = -0.5) -> int | None:
     """Number of stocks in zt pool whose intraday pct change is below threshold.
-
-    Eastmoney's zt pool historically reports "炸板" via a flag column ``bz``;
-    when unavailable, we approximate via ``涨跌幅 < -threshold``.
     """
     if zt_df is None or zt_df.empty:
         return None
@@ -646,9 +765,6 @@ def ingest_market_sentiment(date: str) -> int:
       * ``stock_zt_pool_em(date=date)``        — all 涨停 stocks (may be empty
         for non-trading days; today/yesterday pushes the proxy through).
       * ``stock_zt_pool_strong_em(date=date)`` — 连板 subset.
-
-    Note: these endpoints hit ``push2.eastmoney.com``. They work on dates
-    within the recent past week; ``date`` must be a recent trading date.
     """
     zt_df = _retry(ak.stock_zt_pool_em, date=date)
     zt_strong_df = _retry(ak.stock_zt_pool_strong_em, date=date)
@@ -726,7 +842,9 @@ if __name__ == "__main__":
             print(dict(r))
     elif args.which == "announcements":
         for r in query(
-            "SELECT annId, code, annType, sentimentImpact FROM announcement "
+            "SELECT annId, code, annTime, annType, sentimentImpact, "
+            "       CASE WHEN summary LIKE 'date-imputed%%' THEN 1 ELSE 0 END AS imputed "
+            "FROM announcement "
             "WHERE annTime LIKE %s LIMIT 3",
             (f"{args.date}%",),
         ):
@@ -741,7 +859,7 @@ if __name__ == "__main__":
         print("(no upstream source; v1 placeholder)")
     elif args.which in ("margin", "sector", "capital", "us_futures"):
         rows = query(
-            "SELECT * FROM daily_factor_raw WHERE trade_date=%s LIMIT 3",
+            "SELECT * FROM dailyfactor WHERE tradeDate=%s LIMIT 3",
             (args.date,),
         )
         for r in rows:

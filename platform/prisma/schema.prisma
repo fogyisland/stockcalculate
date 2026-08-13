@@ -223,3 +223,17 @@ model MarketSentimentDaily {
   monitorListCount      Int?
   createdAt             DateTime
 }
+
+// Phase 11 — raw per-(date, code) factor values. Task 4 overwrites
+// factorZscore after Z-score normalisation. Spec §2.3 mandates this
+// 3-tuple PK; downstream compute_factors.py joins on (tradeDate, code).
+model DailyFactor {
+  tradeDate    String
+  code         String
+  factorName   String
+  factorValue  Float?
+  factorZscore Float?
+
+  @@id([tradeDate, code, factorName])
+  @@index([tradeDate])
+}
