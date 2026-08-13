@@ -1,3 +1,6 @@
+// Node-only module. Any Node built-in imported here must also be listed in
+// next.config.mjs webpack externals, or instrumentation.ts's dynamic import of
+// this file breaks compilation of every route.
 import { spawn, ChildProcess } from "child_process";
 import path from "path";
 import { promises as fs } from "fs";
