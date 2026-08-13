@@ -4,9 +4,9 @@
 
 **Goal:** 用 4 维度因子（情绪 / 量价 / 资金流 / 外部）+ A 股生态因子（监管 / 龙虎席位 / 公告 / 市场情绪 / 融券）共 39 个特征，预测全市场 Top-1000 股票下一交易日的连续涨幅区间（strong/mid/weak 三分类），并以超短线（T+1 open → close）回测验证。
 
-**Architecture:** Python 因子/ML 流水线（akshare + 自爬股吧 + LightGBM + 自研回测）+ SQLite 落盘 + Next.js 展示层（/predictions 用户页 + /admin/predictions 管理页）。周全量重训 + 日推理 + 周回测。
+**Architecture:** Python 因子/ML 流水线（akshare + 自爬股吧 + LightGBM + 自研回测）+ MySQL 落盘 + Next.js 展示层（/predictions 用户页 + /admin/predictions 管理页）。周全量重训 + 日推理 + 周回测。
 
-**Tech Stack:** akshare 1.x + requests + BeautifulSoup（股吧自爬）+ pandas + pandas-ta + scikit-learn + LightGBM + SQLite（Prisma 共享）+ Next.js 15 + Ant Design 5 + ECharts。
+**Tech Stack:** akshare 1.x + requests + BeautifulSoup（股吧自爬）+ pandas + pandas-ta + scikit-learn + LightGBM + MySQL（Prisma 共享，pymysql）+ Next.js 15 + Ant Design 5 + ECharts。
 
 ---
 
@@ -34,7 +34,7 @@ Phase 11 把上述因素整合为 **39 个特征**，构建 3 分类的 T+1 强�
 - **GC-6 预测目标**：T+1 open / T close - 1 → 3 分类（strong >+3% / mid [-1%,+3%] / weak <-1%）。
 - **GC-7 评价指标**：模型层 accuracy/macro-F1/AUC_strong；策略层 sharpe/max_drawdown/win_rate/hit_rate_strong。
 - **GC-8 不修改 Python 老脚本**（data采集/选股器/回测相关已有 Python）。
-- **GC-9 不引入新数据库**：复用 Prisma + SQLite（platform/prisma/data.db），仅新增表。
+- **GC-9 不引入新数据库**：复用 Prisma + **MySQL**（`stock_platform` @ localhost:3306，见 `platform/.env` DATABASE_URL），仅新增表。Python 端用 `pymysql`。列名沿用 Prisma 默认 camelCase。
 - **GC-10 权限沿用**：admin 操作需 `report:config`；用户查看需 `report:export`。**不**新增权限码。
 - **GC-11 不动 Phase 10b/c 已完成代码**（error 中间件、cron 调度、报告路由）；向后兼容验证为 Phase 10b E2E 8/8 PASS。
 - **GC-12 不修改任何 schema 已存在的表**（CollectionJob / User / Role）；仅追加新表。
@@ -55,7 +55,7 @@ Phase 11 把上述因素整合为 **39 个特征**，构建 3 分类的 T+1 强�
 │       │             │              │              │                 │
 │       ▼             ▼              ▼              ▼                 │
 │   ┌─────────────────────────────────────────────────────┐          │
-│   │ SQLite (data/factors.db) + Parquet (factor矩阵)     │          │
+│   │ MySQL stock_platform + Parquet (factor矩阵)         │          │
 │   └─────────────────────────────────────────────────────┘          │
 │                       │                                            │
 │                       ▼ │
@@ -110,7 +110,7 @@ Phase 11 把上述因素整合为 **39 个特征**，构建 3 分类的 T+1 强�
 | **市场涨停/连板** | akshare | `stock_zt_pool_em` + `stock_zt_pool_strong_em` | 每日 16:30 |
 | **融券余额** | akshare | `stock_margin_underlying_info_sz/sh` `rqye` | 每日 16:30 |
 
-### §2.3 SQLite Schema
+### §2.3 MySQL Schema（Prisma）
 
 #### 现有表（不动）
 
@@ -249,7 +249,7 @@ CREATE TABLE factor_catalog (
 | T+1 日 16:00 | 东财/akshare 当日数据全部到位 |
 | T+1 日 16:00 | 抓盘后公告（早于因子计算） |
 | T+1 日 16:30 | Python 流水线启动：抓数据 → 算因子 → 推理 T 日预测 |
-| T+1 日 17:00 前 | 全部写入 SQLite，前端可见 |
+| T+1 日 17:00 前 | 全部写入 MySQL，前端可见 |
 | 周日 10:00 | 重算 universe（流动性 Top 1000） |
 | 周日 10:30 | 重训 LightGBM |
 | 周日 12:00 | walk-forward 回测 |
@@ -625,7 +625,7 @@ def daily_pnl(date, strategy_cfg):
 
 ```
 Python pipeline (本地 cron + JobManager 触发)
-  ↓ 写 SQLite (data/factors.db) predictions 表
+  ↓ 写 MySQL stock_platform predictions 表
 Node /api/predictions (Prisma 读 predictions)
   ↓ 返回 JSON
 React /predictions 页 + /admin/predictions 页
@@ -818,7 +818,7 @@ model MarketSentimentDaily {
 - `scripts/factor_pipeline/predict.py`
 - `scripts/factor_pipeline/backtest.py`（5 策略 walk-forward）
 - `scripts/factor_pipeline/universe.py`（流动性 Top 1000）
-- `scripts/factor_pipeline/db.py`（SQLite helper）
+- `scripts/factor_pipeline/db.py`（pymysql helper）
 - `scripts/factor_pipeline/seat_mapping.json`（手工维护）
 - `scripts/factor_pipeline/announcement_classifier.py`（关键词分类）
 - `scripts/factor_pipeline/e2e.py`（验收脚本）

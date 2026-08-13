@@ -4,9 +4,9 @@
 
 **Goal:** 构建 39 因子（情绪/量价/资金流/外部/A 股生态）3 分类（T+1 强度）预测模型 + 超短线（T+1 open→close）回测引擎 + Next.js 展示层。
 
-**Architecture:** Python 因子/ML 流水线（akshare + 自爬股吧 + LightGBM + LR）+ SQLite 落盘 + Next.js 展示层。周日全量重训 + 每日推理 + 周回测。
+**Architecture:** Python 因子/ML 流水线（akshare + 自爬股吧 + LightGBM + LR）+ MySQL 落盘 + Next.js 展示层。周日全量重训 + 每日推理 + 周回测。
 
-**Tech Stack:** akshare 1.x + requests + BeautifulSoup + pandas + pandas-ta + scikit-learn + LightGBM + SQLite（Prisma 共享）+ Next.js 15 + Ant Design 5 + ECharts。
+**Tech Stack:** akshare 1.x + requests + BeautifulSoup + pandas + pandas-ta + scikit-learn + LightGBM + MySQL（Prisma 共享，pymysql）+ Next.js 15 + Ant Design 5 + ECharts。
 
 **Spec:** `docs/superpowers/specs/2026-08-13-phase11-multi-factor-prediction-design.md`
 
@@ -22,7 +22,7 @@
 - **GC-6 预测目标**：T+1 open / T close - 1 → 3 分类（strong >+3% / mid [-1%,+3%] / weak <-1%）。
 - **GC-7 评价指标**：模型层 accuracy/macro-F1/AUC_strong；策略层 sharpe/max_drawdown/win_rate/hit_rate_strong。
 - **GC-8 不修改 Python 老脚本**（data采集/选股器/回测相关已有 Python）。
-- **GC-9 不引入新数据库**：复用 Prisma + SQLite（platform/prisma/data.db），仅新增表。
+- **GC-9 不引入新数据库**：复用 Prisma + **MySQL**（`stock_platform` @ localhost:3306，见 `platform/.env` DATABASE_URL），仅新增表。Python 端用 `pymysql`（Phase 10b `scripts/generate_report.py` 已有同款连接代码）。**列名沿用 Prisma 默认 camelCase**，与既有表一致。
 - **GC-10 权限沿用**：admin 操作需 `report:config`；用户查看需 `report:export`。**不**新增权限码。
 - **GC-11 不动 Phase 10b/c 已完成代码**（error 中间件、cron 调度、报告路由）；向后兼容验证为 Phase 10b E2E 8/8 PASS。
 - **GC-12 不修改任何 schema 已存在的表**（CollectionJob / User / Role）；仅追加新表。
@@ -33,7 +33,7 @@
 
 **新建 Python（12 个）：**
 - `scripts/factor_pipeline/__init__.py`
-- `scripts/factor_pipeline/db.py`（SQLite helper + Prisma DB 共享）
+- `scripts/factor_pipeline/db.py`（pymysql helper + Prisma DB 共享）
 - `scripts/factor_pipeline/ingest.py`（akshare + 公告 + 监管 + 监控名单）
 - `scripts/factor_pipeline/guba_scraper.py`（东财 JSON API + HTML fallback）
 - `scripts/factor_pipeline/sentiment.py`（NLP：jieba + 关键词）
@@ -84,9 +84,9 @@
 - Create: `scripts/factor_pipeline/seed_factor_catalog.py`（39 因子 seed 脚本）
 
 **Interfaces:**
-- Consumes: Prisma DB at `platform/prisma/data.db`（已有 SQLite）
+- Consumes: Prisma DB `stock_platform` @ MySQL localhost:3306（已有）
 - Produces:
-  - `db.get_sqlite_path()` → str（Python 端可读 DB 路径，绕过 Prisma）
+  - `db.get_conn()` → contextmanager（pymysql 连接，DictCursor，绕过 Prisma）
   - `db.execute(sql, params)` → None
   - `db.query(sql, params) → List[dict]`
   - `seed_factor_catalog.run()` → 写入 39 行到 `factor_catalog` 表
@@ -237,35 +237,55 @@ Expected: exit 0，无 error
 `scripts/factor_pipeline/db.py`：
 
 ```python
-"""SQLite helper 共享 Prisma DB。Prisma 写 Node，Python 直接 sqlite3。"""
-import sqlite3
-from pathlib import Path
+"""MySQL helper 共享 Prisma DB。Prisma 写 Node，Python 直接 pymysql。
+
+列名沿用 Prisma 默认的 camelCase（与 User / CollectionJob 等既有表一致），
+SQL 里必须写 camelCase，不要 snake_case。
+"""
+import os
 from contextlib import contextmanager
 
-DB_PATH = Path(__file__).parent.parent.parent / "platform" / "prisma" / "data.db"
+import pymysql
+from pymysql.cursors import DictCursor
+
+DB_CFG = {
+    "host": os.environ.get("DB_HOST", "127.0.0.1"),
+    "port": int(os.environ.get("DB_PORT", "3306")),
+    "user": os.environ.get("DB_USER", "root"),
+    "password": os.environ.get("DB_PASSWORD", "Admin909217"),
+    "database": os.environ.get("DB_NAME", "stock_platform"),
+    "charset": "utf8mb4",
+}
+
 
 @contextmanager
 def get_conn():
-    conn = sqlite3.connect(str(DB_PATH))
-    conn.row_factory = sqlite3.Row
+    conn = pymysql.connect(cursorclass=DictCursor, **DB_CFG)
     try:
         yield conn
         conn.commit()
     finally:
         conn.close()
 
+
 def execute(sql: str, params: tuple = ()) -> None:
     with get_conn() as conn:
-        conn.execute(sql, params)
+        with conn.cursor() as cur:
+            cur.execute(sql, params)
+
 
 def executemany(sql: str, params_list: list) -> None:
     with get_conn() as conn:
-        conn.executemany(sql, params_list)
+        with conn.cursor() as cur:
+            cur.executemany(sql, params_list)
+
 
 def query(sql: str, params: tuple = ()) -> list[dict]:
     with get_conn() as conn:
-        cur = conn.execute(sql, params)
-        return [dict(row) for row in cur.fetchall()]
+        with conn.cursor() as cur:
+            cur.execute(sql, params)
+            return list(cur.fetchall())
+
 
 def query_one(sql: str, params: tuple = ()) -> dict | None:
     rows = query(sql, params)
@@ -2660,7 +2680,7 @@ git commit -m "feat(factors): Phase 11 E2E + 12-item acceptance + Phase 10b back
 | GC-6 预测目标 | T5（3 分类阈值）|
 | GC-7 评价指标 | T5/T6（模型/策略层指标）|
 | GC-8 不改 Python 老脚本 | 仅新建 scripts/factor_pipeline/，不动 scripts/* 已有 |
-| GC-9 不引入新数据库 | T1（沿用 SQLite）|
+| GC-9 不引入新数据库 | T1（沿用 MySQL）|
 | GC-10 权限沿用 | T8（requirePermission("report:config"/"report:export")）|
 | GC-11 不动 Phase 10b/c 代码 | T7（job-manager.ts 追加不修改）、T10（向后兼容 E2E）|
 | GC-12 不修改 schema 已有表 | T1（仅追加 8 表）|
@@ -2706,7 +2726,7 @@ git commit -m "feat(factors): Phase 11 E2E + 12-item acceptance + Phase 10b back
 3. **T4 量价因子 `rsi_6` / `kdj_k` / `kdj_j` / `turnover_pct` 占位**：plan 显式标注 `None`，待 pandas-ta 集成时填。**Brief-defect risk**：plan 没包含 pandas-ta 集成步骤。**修复**：在 T4 Step 1 之后追加补丁任务或在 T4 内部用 pandas-ta 计算。**采纳**：在 T4 实际执行时 implementer 必须补 pandas-ta 集成（添加到 requirements.txt 后 import）。
 4. **T5 训练样本量**：240k 行 × 39 特征 估算 30s（spec §7.5），实际可能更慢（5-10 min）。监控 + 重试。
 5. **T6 walk-forward 实现**：plan 用单次跑（不是真 walk-forward 多 fold），这是 **v1 简化**。完整 walk-forward（多 model_version × 各自未训练区间）放 Phase 12。**Brief-defect acknowledged**。
-6. **T8 Prisma model 名 vs SQLite 列名**：Prisma 用 camelCase（`probaStrong`），SQL 列用 snake_case（`proba_strong`）。`@prisma/client` 自动转换。implementer 需验证。
+6. **列名统一 camelCase**：Prisma 默认不做 snake_case 映射，既有表（User/CollectionJob）列名即 camelCase。新表同理 —— Python SQL 与 Prisma client 用同一套 camelCase 列名，无需转换层。
 7. **T9 前端权限**：菜单 Sider 已有 requirePermission 机制（Phase 1/10a），plan 引用了此机制但没列具体实现路径。**修复**：T9 实施时检查 Sider.tsx 现有逻辑。
 8. **T10 E2E 依赖 Phase 10b E2E 8/8 通过**：Phase 10b E2E 是已存在脚本（`scripts/e2e-phase10b.sh`），不需新增。**确认**：T10 跨脚本调用。
 
