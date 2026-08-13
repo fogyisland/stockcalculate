@@ -117,3 +117,109 @@ model CollectionLog {
 
   @@index([jobId, createdAt])
 }
+
+// ===== Phase 11 — multi-factor prediction =====
+// GC-12: do not modify any existing model above. Append-only.
+
+model Prediction {
+  tradeDate      String
+  code           String
+  predClass      String
+  probaStrong    Float
+  probaMid       Float
+  probaWeak      Float
+  modelVersion   String
+  topFeatures    String?
+  createdAt      DateTime
+
+  @@id([tradeDate, code])
+}
+
+model ModelArtifact {
+  version            String   @id
+  trainStart         String
+  trainEnd           String
+  trainDate          String
+  accuracy           Float?
+  macroF1            Float?
+  featureImportance  String?
+  artifactPath       String
+  isActive           Int      @default(0)
+}
+
+model BacktestRun {
+  runId          String   @id
+  startDate      String
+  endDate        String
+  modelVersion   String
+  totalReturn    Float?
+  sharpe         Float?
+  maxDrawdown    Float?
+  hitRate        Float?
+  detailPath     String?
+}
+
+model FactorCatalog {
+  factorName     String   @id
+  dimension      String
+  formula        String?
+  source         String?
+  enabled        Int      @default(1)
+  createdAt      DateTime
+}
+
+model StockUniverse {
+  weekStart      String
+  code           String
+  name           String
+  avgAmt20d      Float?
+  rankInUniverse Int?
+
+  @@id([weekStart, code])
+}
+
+model GubaPost {
+  postId         String   @id
+  code           String
+  postTime       String
+  title          String?
+  replyCount     Int       @default(0)
+  readCount      Int       @default(0)
+  userId         String?
+  sentimentScore Float?
+  scrapedAt      DateTime
+
+  @@index([code, postTime])
+}
+
+model RegulatoryEvent {
+  eventId    String   @id
+  code       String?
+  eventType  String
+  eventDate  String
+  description String?
+  source     String?
+  createdAt  DateTime
+}
+
+model Announcement {
+  annId           String   @id
+  code            String
+  annTime         String
+  annType         String
+  title           String?
+  summary         String?
+  sentimentImpact String?
+  createdAt       DateTime
+}
+
+model MarketSentimentDaily {
+  tradeDate             String   @id
+  limitUpCount          Int?
+  limitDownCount        Int?
+  consecutiveMax        Int?
+  blastRate             Float?
+  yesterdayLuAvgRet     Float?
+  monitorListCount      Int?
+  createdAt             DateTime
+}

@@ -1,0 +1,8 @@
+{
+  "_comment": "龙虎席位分类：mainforce=知名游资, institution=机构席位, lhasa=拉萨天团散户席位, retail=其他散户, other=未识别",
+  "seats": {
+    "招商证券深圳益田路免税商务大厦": "mainforce",
+    "华泰证券深圳益田路荣超商务中心": "mainforce"
+  },
+  "_update_cadence": "quarterly"
+}
