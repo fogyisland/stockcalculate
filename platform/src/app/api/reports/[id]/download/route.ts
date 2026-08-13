@@ -3,10 +3,11 @@ import { promises as fs, createReadStream } from "fs";
 import path from "path";
 import { requirePermission } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { apiHandler } from "@/lib/api-error";
 
 export const runtime = "nodejs";
 
-export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export const GET = apiHandler<{ id: string }>(async (req, { params }) => {
   await requirePermission("report:export");
   const { id: idStr } = await params;
   const id = parseInt(idStr, 10);
@@ -62,4 +63,4 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       "Content-Length": String(targetSize),
     },
   });
-}
+});

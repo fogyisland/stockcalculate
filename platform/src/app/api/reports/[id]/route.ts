@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { apiHandler } from "@/lib/api-error";
 
 export const runtime = "nodejs";
 
-export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export const GET = apiHandler<{ id: string }>(async (_req, { params }) => {
   await requirePermission("report:export");
   const { id: idStr } = await params;
   const id = parseInt(idStr, 10);
@@ -31,4 +32,4 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
       createdAt: job.createdAt.toISOString(),
     },
   });
-}
+});

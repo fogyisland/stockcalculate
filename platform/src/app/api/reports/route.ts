@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { apiHandler } from "@/lib/api-error";
 
 export const runtime = "nodejs";
 
-export async function GET(req: NextRequest) {
+export const GET = apiHandler(async (req: NextRequest) => {
   await requirePermission("report:export");
   const url = new URL(req.url);
   const type = url.searchParams.get("type");
@@ -25,7 +26,7 @@ export async function GET(req: NextRequest) {
     reports: jobs.map(toSummary),
     total,
   });
-}
+});
 
 function toSummary(row: any) {
   return {
