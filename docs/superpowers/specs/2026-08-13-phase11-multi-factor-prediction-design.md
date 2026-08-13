@@ -6,7 +6,7 @@
 
 **Architecture:** Python 因子/ML 流水线（akshare + 自爬股吧 + LightGBM + 自研回测）+ MySQL 落盘 + Next.js 展示层（/predictions 用户页 + /admin/predictions 管理页）。周全量重训 + 日推理 + 周回测。
 
-**Tech Stack:** akshare 1.x + requests + BeautifulSoup（股吧自爬）+ pandas + pandas-ta + scikit-learn + LightGBM + MySQL（Prisma 共享，pymysql）+ Next.js 15 + Ant Design 5 + ECharts。
+**Tech Stack:** akshare 1.x + requests + BeautifulSoup（股吧自爬）+ pandas + ta（技术指标）+ scikit-learn + LightGBM + MySQL（Prisma 共享，pymysql）+ Next.js 15 + Ant Design 5 + ECharts。
 
 ---
 
@@ -822,7 +822,7 @@ model MarketSentimentDaily {
 - `scripts/factor_pipeline/seat_mapping.json`（手工维护）
 - `scripts/factor_pipeline/announcement_classifier.py`（关键词分类）
 - `scripts/factor_pipeline/e2e.py`（验收脚本）
-- `requirements.txt` 追加：`lightgbm`、`scikit-learn`、`snownlp`、`jieba`、`shap`、`pandas-ta`
+- `requirements.txt` 追加：`lightgbm`、`scikit-learn`、`snownlp`、`jieba`、`shap`、`ta`
 
 ### 新建（Next.js）
 

@@ -6,7 +6,7 @@
 
 **Architecture:** Python 因子/ML 流水线（akshare + 自爬股吧 + LightGBM + LR）+ MySQL 落盘 + Next.js 展示层。周日全量重训 + 每日推理 + 周回测。
 
-**Tech Stack:** akshare 1.x + requests + BeautifulSoup + pandas + pandas-ta + scikit-learn + LightGBM + MySQL（Prisma 共享，pymysql）+ Next.js 15 + Ant Design 5 + ECharts。
+**Tech Stack:** akshare 1.x + requests + BeautifulSoup + pandas + ta（技术指标）+ scikit-learn + LightGBM + MySQL（Prisma 共享，pymysql）+ Next.js 15 + Ant Design 5 + ECharts。
 
 **Spec:** `docs/superpowers/specs/2026-08-13-phase11-multi-factor-prediction-design.md`
 
@@ -67,7 +67,7 @@
 **修改（4 个）：**
 - `platform/prisma/schema.prisma`（追加 8 张新表，不动已有）
 - `platform/src/lib/job-manager.ts`（追加 8 个 cron job）
-- `requirements.txt`（新增：`lightgbm`、`scikit-learn`、`snownlp`、`jieba`、`shap`、`pandas-ta`）
+- `requirements.txt`（新增：`lightgbm`、`scikit-learn`、`snownlp`、`jieba`、`shap`、`ta`）
 - `platform/src/components/Sider.tsx`（导航菜单追加 `/predictions` + `/admin/predictions`）
 
 ---
@@ -100,8 +100,8 @@ lightgbm==4.3.0
 scikit-learn==1.4.2
 snownlp==0.12.3
 jieba==0.42.1
-shap==0.45.0
-pandas-ta==0.3.14b0
+shap==0.49.1
+ta==0.11.0
 EOF
 ```
 
@@ -2723,7 +2723,7 @@ git commit -m "feat(factors): Phase 11 E2E + 12-item acceptance + Phase 10b back
 
 1. **T2 数据采集失败降级**：已用 try/except + log + return 0。其他因子照算（partial degradation），符合 §7.3。
 2. **T3 反爬风险**：退避 + UA 轮换；当日 guba_posts 留空，其他因子照算。
-3. **T4 量价因子 `rsi_6` / `kdj_k` / `kdj_j` / `turnover_pct` 占位**：plan 显式标注 `None`，待 pandas-ta 集成时填。**Brief-defect risk**：plan 没包含 pandas-ta 集成步骤。**修复**：在 T4 Step 1 之后追加补丁任务或在 T4 内部用 pandas-ta 计算。**采纳**：在 T4 实际执行时 implementer 必须补 pandas-ta 集成（添加到 requirements.txt 后 import）。
+3. **T4 量价因子 `rsi_6` / `kdj_k` / `kdj_j` / `turnover_pct` 占位**：plan 显式标注 `None`，待 ta 集成时填。**Brief-defect risk**：plan 没包含 ta 集成步骤。**修复**：在 T4 Step 1 之后追加补丁任务或在 T4 内部用 ta 计算。**采纳**：在 T4 实际执行时 implementer 必须补 ta 集成（添加到 requirements.txt 后 import）。
 4. **T5 训练样本量**：240k 行 × 39 特征 估算 30s（spec §7.5），实际可能更慢（5-10 min）。监控 + 重试。
 5. **T6 walk-forward 实现**：plan 用单次跑（不是真 walk-forward 多 fold），这是 **v1 简化**。完整 walk-forward（多 model_version × 各自未训练区间）放 Phase 12。**Brief-defect acknowledged**。
 6. **列名统一 camelCase**：Prisma 默认不做 snake_case 映射，既有表（User/CollectionJob）列名即 camelCase。新表同理 —— Python SQL 与 Prisma client 用同一套 camelCase 列名，无需转换层。
@@ -2733,7 +2733,7 @@ git commit -m "feat(factors): Phase 11 E2E + 12-item acceptance + Phase 10b back
 ### 5. Plan-level decisions needing user confirmation
 
 - **T6 walk-forward 简化为单次回测**（非真多 fold walk-forward）— v1 软实现，完整留 Phase 12
-- **T4 pandas-ta 集成留 implementer 现场处理**（requirements.txt 已列但代码层无步骤）— 接受"plan 之外 implementer 补完"
+- **T4 ta 集成留 implementer 现场处理**（requirements.txt 已列但代码层无步骤）— 接受"plan 之外 implementer 补完"
 - **T9 Sider 菜单复用现有 requirePermission 机制**（无新增机制）— 接受
 
 ---
