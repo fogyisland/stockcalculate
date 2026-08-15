@@ -8,6 +8,19 @@ import { apiHandler } from "@/lib/api-error";
 
 export const runtime = "nodejs";
 
+// A row is a legitimate admin-visible report if it has a recognized
+// type (in REPORT_TYPES) or is a pre-Phase-11 row whose params were
+// written before the type discriminator existed (params == null).
+// Phase 11 factor_pipeline rows share taskName="report" but their
+// params.type === "factor_pipeline" is not a configurable admin
+// report — excluding them here keeps the admin list clean without
+// touching the write path or the JobManager behavior.
+function isAdminReportType(params: unknown): boolean {
+  const t = (params as { type?: string } | null)?.type;
+  if (t === undefined || t === null) return true; // legacy Phase 10b row
+  return (REPORT_TYPES as readonly string[]).includes(t);
+}
+
 export const GET = apiHandler(async (req: NextRequest) => {
   await requirePermission("report:config");
   const url = new URL(req.url);
@@ -20,7 +33,8 @@ export const GET = apiHandler(async (req: NextRequest) => {
     where: { taskName: "report" },
     orderBy: { id: "desc" },
   });
-  const filtered = type ? all.filter(j => (j.params as any)?.type === type) : all;
+  const adminVisible = all.filter(j => isAdminReportType(j.params));
+  const filtered = type ? adminVisible.filter(j => (j.params as any)?.type === type) : adminVisible;
   const total = filtered.length;
   const skip = (page - 1) * limit;
   const jobs = filtered.slice(skip, skip + limit);

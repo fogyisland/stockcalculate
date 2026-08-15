@@ -64,11 +64,21 @@ export async function ensureFactorCrons(): Promise<string[]> {
   // check loads all pending scheduled rows for our taskName + cron
   // and filters in JS. The set is small (8 rows), so the extra
   // fetch is negligible.
+  //
+  // Include "running" in the dedup: during a job's lifecycle
+  // (pending -> running -> done|failed) there is no "pending" row
+  // for that pipelineCmd. A server boot during that window would
+  // otherwise seed a second row, and since the running job reschedules
+  // its own successor on close, the duplication is self-perpetuating
+  // (factor_ingest_daily is the worst offender — full guba scrape
+  // over the universe takes minutes). A done|failed row is always
+  // accompanied by its rescheduled successor, so those two states
+  // do not need to participate in dedup.
   const existingPending = await prisma.collectionJob.findMany({
     where: {
       taskName: FACTOR_PIPELINE_TASK,
       trigger: "scheduled",
-      status: "pending",
+      status: { in: ["pending", "running"] },
     },
     select: { cron: true, params: true },
   });

@@ -41,6 +41,18 @@ const REPO_ROOT = path.resolve(process.cwd(), "..");
 const PYTHON_CMD = "python";
 const LOG_TAIL_MAX = 200;
 const STALE_MINUTES = 30;
+// ``error`` is VARCHAR(191) on MySQL (Prisma default for String? — see
+// schema.prisma:92). Unbounded log tails (pymysql OperationalError,
+// akshare HTTPError, long pandas messages) blow past 191 chars and,
+// under MySQL 5.7 STRICT_TRANS_TABLES, raise error 1406 on the
+// collectionJob update. That throws inside the ``proc.on("close")``
+// handler, leaving the row stuck at status='running' and the cron
+// queue stalled. Bound the field at the source; widening the column
+// would be a schema change.
+const MAX_ERR_LEN = 180;
+function truncateErr(msg: string): string {
+  return msg.length > MAX_ERR_LEN ? msg.slice(0, MAX_ERR_LEN - 1) + "…" : msg;
+}
 
 interface Internal {
   currentProc: ChildProcess | null;
@@ -347,6 +359,8 @@ export class JobManager {
           .reverse()
           .find(l => l.length > 0);
         errMsg = tail ? `exit ${code}: ${tail}` : `exit ${code}`;
+        // Bound for VARCHAR(191) — see MAX_ERR_LEN comment above.
+        errMsg = truncateErr(errMsg);
       }
       await prisma.collectionJob.update({
         where: { id: jobId },
@@ -375,7 +389,7 @@ export class JobManager {
           status: "failed",
           finishedAt: new Date(),
           logTail: buf.join("\n").slice(-8000),
-          error: `spawn failed: ${err.message}`,
+          error: truncateErr(`spawn failed: ${err.message}`),
         },
       });
       await this.rescheduleIfCron(taskName, originalTrigger, originalCron, originalParams);
