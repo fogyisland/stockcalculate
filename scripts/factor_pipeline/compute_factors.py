@@ -1,15 +1,14 @@
 """Phase 11 Task 4: factor computation + Winsorize + 60d rolling Z-score.
 
-Builds 33 factors across 4 dimensions (technical / capital / external /
+Builds 31 factors across 4 dimensions (technical / capital / external /
 a_share_specific). The 6 sentiment factors are owned by T3 and we leave
-them alone on the factorValue side; the cross-section zscore step
-overwrites their ``factorZscore`` once it has computed the proper
-60-day cross-sectional normalization across the universe (T3's
-initial zscore only computed a same-day cross-section snapshot).
+them alone on the factorValue side; the zscore step recomputes their
+``factorZscore`` with the same per-stock rolling-60d definition used for
+every other factor (T3's initial zscore was only a same-day snapshot).
 
 Writes:
     dailyfactor — every (tradeDate, code, factorName) row with
-    ``factorValue`` (raw) and ``factorZscore`` (cross-section 60-day).
+    ``factorValue`` (raw) and ``factorZscore`` (per-stock rolling 60d).
 
 GC-1 (anti-leakage):
     - Announcement joins filter ``annTime <= '<T> 15:00:00'`` so any
@@ -23,9 +22,18 @@ GC-1 (anti-leakage):
       features we use only the row whose ``tradeDate == T``.
 
 GC-7 (60-day rolling window):
-    Per-factor cross-section statistics use the past 60 trading days
-    of ``factorValue`` for the same universe. If a day has fewer than
-    ``MIN_CODES_FOR_STD = 10`` valid codes the zscore is NULL.
+    ``factorZscore`` is a **per-stock time-series** z-score, not a
+    cross-section one: for each (code, factorName) the raw
+    ``factorValue`` series is ordered by ``tradeDate`` and normalised
+    with ``rolling(60, min_periods=60)`` mean / std. A stock's first 59
+    observations therefore carry a NULL zscore, and a flat series
+    (std == 0) also yields NULL.
+
+Date handling:
+    ``tradeDate`` is stored as compact ``YYYYMMDD`` everywhere.
+    ``_norm_date`` accepts either ``YYYY-MM-DD`` or ``YYYYMMDD`` and
+    always returns the compact form; ``normalise_trade_dates()``
+    rewrites any legacy dashed rows left behind by earlier tasks.
 
 Performance:
     One ``get_conn`` per write batch; no per-row DB calls. Raw SQL is
@@ -63,14 +71,16 @@ _REPO = _HERE.parent.parent
 PARQUET_DIR = _REPO / "data" / "daily"
 SEAT_MAPPING_PATH = _HERE / "seat_mapping.json"
 
-# GC-7 window
+# GC-7 window: per-stock rolling z-score length. min_periods == the full
+# window, so the first 59 observations of every (code, factor) are NULL.
 LOOKBACK_ZSCORE = 60
-# Below this many valid codes on a given day, write NULL zscore (avoid 1/n noise).
-MIN_CODES_FOR_STD = 10
+ZSCORE_MIN_PERIODS = 60
+# A flat series has std == 0; anything under this is treated as flat.
+STD_EPS = 1e-12
 
-# T3 owned these; we DO NOT touch their factorValue. We only overwrote
-# their zscore via the global re-standardisation step (deliberate — see
-# T4 brief).
+# T3 owned these; we DO NOT touch their factorValue. Their zscore IS
+# recomputed by the rolling standardisation step (deliberate — see T4
+# brief) so all 39 factors share one z-score definition.
 SENTIMENT_FACTOR_NAMES = (
     "post_vol_5d",
     "post_vol_chg_5d",
@@ -79,6 +89,81 @@ SENTIMENT_FACTOR_NAMES = (
     "sentiment_score_5d",
     "sentiment_extreme",
 )
+
+# Factors computed straight from the daily parquet spine. These are the
+# only ones that can be backfilled over history without upstream
+# akshare calls, so ``backfill_parquet_factors`` covers exactly this set.
+PARQUET_FACTOR_NAMES = (
+    "amplitude",
+    "volume_ratio",
+    "turnover_pct",
+    "rsi_6",
+    "kdj_k",
+    "kdj_j",
+    "upper_shadow_ratio",
+    "close_momentum_20d",
+    "price_to_recent_high_pct",
+)
+
+
+# ---------------------------------------------------------------------------
+# tradeDate normalisation (compact YYYYMMDD is the single canonical form)
+# ---------------------------------------------------------------------------
+
+
+def _norm_date(d) -> str:
+    """Normalise any supported date rendering to compact ``YYYYMMDD``.
+
+    Accepts ``YYYY-MM-DD``, ``YYYYMMDD``, ``datetime``/``Timestamp`` and
+    ``YYYY-MM-DD HH:MM:SS``. Earlier tasks wrote both dashed (T3) and
+    compact (T4) forms into ``dailyfactor.tradeDate``; every read/write
+    path in this module funnels through here so a per-stock series is
+    correctly time-ordered regardless of which task produced the row.
+    """
+    if d is None:
+        return ""
+    if hasattr(d, "strftime"):
+        return d.strftime("%Y%m%d")
+    s = str(d).strip()
+    return s[:10].replace("-", "")
+
+
+def _to_iso(date_yyyymmdd: str) -> str:
+    """Compact ``YYYYMMDD`` → dashed ``YYYY-MM-DD`` (for MySQL DATE_SUB)."""
+    d = _norm_date(date_yyyymmdd)
+    return f"{d[:4]}-{d[4:6]}-{d[6:8]}"
+
+
+def normalise_trade_dates() -> int:
+    """Rewrite every dashed ``dailyfactor.tradeDate`` to compact form.
+
+    This is a data migration, not a schema one, so it is an explicit
+    UPDATE rather than a Prisma migration. ``tradeDate`` is part of the
+    primary key, so a dashed row whose compact twin already exists would
+    collide; we detect that up front and refuse rather than silently
+    dropping either task's data.
+    """
+    collisions = query(
+        "SELECT COUNT(*) AS c FROM dailyfactor a "
+        "JOIN dailyfactor b "
+        "  ON b.tradeDate = REPLACE(a.tradeDate, '-', '') "
+        " AND b.code = a.code AND b.factorName = a.factorName "
+        "WHERE a.tradeDate LIKE '%%-%%'"
+    )
+    n_collide = collisions[0]["c"] if collisions else 0
+    if n_collide:
+        raise RuntimeError(
+            f"cannot normalise tradeDate: {n_collide} dashed rows already have "
+            "a compact twin; resolve the duplicates before migrating"
+        )
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            n = cur.execute(
+                "UPDATE dailyfactor SET tradeDate = REPLACE(tradeDate, '-', '') "
+                "WHERE tradeDate LIKE '%%-%%'"
+            )
+    log.info("normalise_trade_dates: rewrote %d dashed tradeDate rows", n)
+    return n
 
 # ---------------------------------------------------------------------------
 # Universe + price history loading
@@ -130,13 +215,13 @@ def _load_one_parquet(code: str) -> pd.DataFrame | None:
 
 
 def _compute_technical(df: pd.DataFrame) -> dict[str, pd.Series]:
-    """Return 8 named pd.Series indexed by date for one stock's history.
+    """Return 8 named pd.Series indexed by compact ``YYYYMMDD`` trade date.
 
     Indices are aligned to ``df['date']`` so per-date lookups by the
-    caller use ``factor.loc[date_str]``.
+    caller use ``factor.loc[date_yyyymmdd]``.
     """
     out: dict[str, pd.Series] = {}
-    date_idx = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
+    date_idx = pd.to_datetime(df["date"]).dt.strftime("%Y%m%d")
 
     close = df["close"]
     high = df["high"]
@@ -175,6 +260,14 @@ def _compute_technical(df: pd.DataFrame) -> dict[str, pd.Series]:
 
     mom20 = close / close.shift(20) - 1
     out["close_momentum_20d"] = pd.Series(mom20.values, index=date_idx)
+
+    # price_to_recent_high_pct — distance below the trailing 60-day high.
+    # Vectorised as a rolling max so historical dates use the window that
+    # was actually visible on that date (a plain ``tail(60)`` would leak
+    # future highs into every past row during a backfill).
+    high60 = high.rolling(window=60, min_periods=60).max()
+    p2h = (close - high60) / high60
+    out["price_to_recent_high_pct"] = pd.Series(p2h.values, index=date_idx)
 
     return out
 
@@ -220,15 +313,13 @@ def _fetch_capital_raw(trade_date: str, code: str) -> dict[str, float | None]:
 
 def _shift_trade_date(trade_date: str, days: int) -> str:
     """YYYYMMDD ± days (calendar days; trading-day resolution lives elsewhere)."""
-    dt = datetime.strptime(trade_date, "%Y%m%d")
+    dt = datetime.strptime(_norm_date(trade_date), "%Y%m%d")
     return (dt + timedelta(days=days)).strftime("%Y%m%d")
 
 
 def _format_yyyymmdd(d) -> str:
-    """Accept pandas Timestamp / datetime / str."""
-    if hasattr(d, "strftime"):
-        return d.strftime("%Y%m%d")
-    return str(d)[:10].replace("-", "")
+    """Accept pandas Timestamp / datetime / str. Alias of ``_norm_date``."""
+    return _norm_date(d)
 
 
 def _announce_window(code: str, end_date_yyyymmdd: str, days: int) -> list[dict]:
@@ -238,8 +329,7 @@ def _announce_window(code: str, end_date_yyyymmdd: str, days: int) -> list[dict]
     don't leak into T's features. Type filter is applied per the
     factor being built.
     """
-    end_iso = f"{end_date_yyyymmdd[:4]}-{end_date_yyyymmdd[4:6]}-{end_date_yyyymmdd[6:8]} 15:00:00"
-    start_iso = end_iso  # we filter by type inside the caller
+    end_iso = f"{_to_iso(end_date_yyyymmdd)} 15:00:00"
     rows = query(
         "SELECT annTime, annType FROM announcement "
         "WHERE code = %s AND annTime <= %s AND annTime >= DATE_SUB(%s, INTERVAL %s DAY)",
@@ -260,7 +350,7 @@ def _regulatory_window(code: str, end_date_yyyymmdd: str, days: int) -> list[dic
         "WHERE code = %s AND eventType = 'regulatory_letter' "
         "AND eventDate <= %s "
         "AND eventDate >= DATE_FORMAT(DATE_SUB(%s, INTERVAL %s DAY), '%%Y%%m%%d')",
-        (code, end_date_yyyymmdd, f"{end_date_yyyymmdd[:4]}-{end_date_yyyymmdd[4:6]}-{end_date_yyyymmdd[6:8]}", days),
+        (code, _norm_date(end_date_yyyymmdd), _to_iso(end_date_yyyymmdd), days),
     )
     return rows
 
@@ -285,7 +375,7 @@ def _compute_capital_for_one(trade_date: str, code: str) -> dict[str, float]:
         "SELECT 1 FROM regulatoryevent WHERE code = %s AND eventType = 'lhb' "
         "AND eventDate <= %s "
         "AND eventDate >= DATE_FORMAT(DATE_SUB(%s, INTERVAL 5 DAY), '%%Y%%m%%d') LIMIT 1",
-        (code, trade_date, f"{trade_date[:4]}-{trade_date[4:6]}-{trade_date[6:8]}"),
+        (code, _norm_date(trade_date), _to_iso(trade_date)),
     )
     lhb_present = 1.0 if lhb_rows else 0.0
 
@@ -295,21 +385,33 @@ def _compute_capital_for_one(trade_date: str, code: str) -> dict[str, float]:
     # has a present flag. Value = 1.0 when present, 0.0 otherwise.
     lhb_net = lhb_present
 
-    # Margin: aggregate into (margin_total_balance_sh + _sz) for the
-    # universe-level prior vs current 5d delta. Per-stock margin is not
-    # available; we use the market-level total as a uniform signal.
+    # Margin: aggregate (margin_total_balance_sh + _sz) per day, then take
+    # the 5-day change between the newest and the oldest day in the window.
+    #
+    # The rows must be ordered explicitly: without ORDER BY, MySQL is free
+    # to return them in any order, so slicing the result list produced a
+    # non-deterministic factorValue across runs. We order by tradeDate DESC
+    # and fold the two exchange rows into one total per date, so "latest"
+    # and "earliest" are always the same two calendar days.
     margin_rows = query(
-        "SELECT factorValue FROM dailyfactor "
+        "SELECT tradeDate, factorName, factorValue FROM dailyfactor "
         "WHERE factorName IN ('margin_total_balance_sh', 'margin_total_balance_sz') "
         "AND tradeDate <= %s "
-        "AND tradeDate >= DATE_FORMAT(DATE_SUB(%s, INTERVAL 5 DAY), '%%Y%%m%%d')",
-        (trade_date, f"{trade_date[:4]}-{trade_date[4:6]}-{trade_date[6:8]}"),
+        "AND tradeDate >= DATE_FORMAT(DATE_SUB(%s, INTERVAL 5 DAY), '%%Y%%m%%d') "
+        "ORDER BY tradeDate DESC, factorName ASC",
+        (_norm_date(trade_date), _to_iso(trade_date)),
     )
-    vals = [r["factorValue"] for r in margin_rows if r["factorValue"] is not None]
+    totals_by_date: dict[str, float] = {}
+    for r in margin_rows:
+        if r["factorValue"] is None:
+            continue
+        d = _norm_date(r["tradeDate"])
+        totals_by_date[d] = totals_by_date.get(d, 0.0) + float(r["factorValue"])
+    ordered_dates = sorted(totals_by_date, reverse=True)[:5]
     margin_chg = None
-    if len(vals) >= 2:
-        latest = sum(vals[-2:])
-        earliest = sum(vals[:2])
+    if len(ordered_dates) >= 2:
+        latest = totals_by_date[ordered_dates[0]]
+        earliest = totals_by_date[ordered_dates[-1]]
         if abs(earliest) > 1e-9:
             margin_chg = (latest - earliest) / abs(earliest)
 
@@ -405,13 +507,13 @@ def _compute_a_share_specific_for_one(trade_date: str, code: str) -> dict[str, f
     reg = _regulatory_window(code, trade_date, days=5)
 
     has_reduction = float(any(a["annType"] == "reduction" for a in ann))
+    # ``has_earnings_surprise_pos_5d``: positive earnings OR turnaround
+    # (``扭亏``). The upstream classifier routes both into ``annType='earnings'``,
+    # so the catalog tuple (``earnings``, ``turnaround``) collapses to
+    # ``annType='earnings'`` in practice — see announcement_classifier.py.
+    # The dead first assignment below was the bug.
     has_earnings_pos = float(any(
-        a["annType"] == "earnings" and "扭亏" not in (a.get("annType") or "")
-        for a in ann
-    ))
-    # ``has_earnings_surprise_pos_5d``: includes positive earnings OR 扭亏.
-    has_earnings_pos = float(any(
-        a["annType"] in ("earnings", "repurchase") for a in ann
+        a["annType"] in ("earnings", "turnaround") for a in ann
     ))
     has_acquisition = float(any(a["annType"] == "acquisition" for a in ann))
     has_investigation = float(any(a["annType"] == "investigation" for a in ann))
@@ -442,18 +544,20 @@ def _compute_a_share_specific_for_one(trade_date: str, code: str) -> dict[str, f
     else:
         mkt_limit = mkt_blast = mkt_cons = mkt_yest = None
 
-    # Seat factors: read from regulatoryevent where eventType='lhb' AND
-    # the seat names are stored. v1 has no per-seat row; we compute
-    # ``0.0`` for present venues, NULL for missing data.
-    seats_present = query(
-        "SELECT 1 FROM regulatoryevent WHERE code = %s AND eventType = 'lhb' "
-        "AND eventDate = %s LIMIT 1",
-        (code, trade_date),
-    )
-    seat_present = 1.0 if seats_present else 0.0
-    seat_mainforce = seat_present  # proxy; real per-seat ratio needs L2 seats
-    seat_lhasa = 0.0  # no Lhasa-tagged rows in v1
-    seat_top1 = seat_present
+    # Seat factors. v1 has no per-seat revenue spine: the upstream
+    # ``regulatoryevent`` row carries only the listing reason in
+    # ``description``, not the seat names, and ``seat_mapping.json`` lists
+    # only two brokers. The previous v1 implementation wrote the same
+    # ``lhb_present_5d`` flag for all three seat factors — that gave the
+    # downstream model three identical features (collinearity).
+    #
+    # Fix (Phase 11 T4 R1): keep one factor that the L2 ingest will
+    # eventually be able to populate (``seat_mainforce_ratio``), and
+    # write it as NULL today because we genuinely have no numerator /
+    # denominator data. ``seat_retail_lhasa_ratio`` and
+    # ``seat_top1_concentration`` were removed from the catalog so the
+    # model never sees three identical columns again.
+    seat_mainforce = None  # see docstring; real per-seat ratio needs L2
 
     # price_to_recent_high_pct: needs high_60d series; loaded by caller
     # from the parquet. Caller writes this factor directly.
@@ -470,8 +574,6 @@ def _compute_a_share_specific_for_one(trade_date: str, code: str) -> dict[str, f
         "mkt_limit_up_count": mkt_limit,
         "mkt_yesterday_lu_avg_ret": mkt_yest,
         "seat_mainforce_ratio": seat_mainforce,
-        "seat_retail_lhasa_ratio": seat_lhasa,
-        "seat_top1_concentration": seat_top1,
         # price_to_recent_high_pct filled by caller (needs 60d series)
         "price_to_recent_high_pct": None,
     }
@@ -483,33 +585,36 @@ def _compute_a_share_specific_for_one(trade_date: str, code: str) -> dict[str, f
 
 
 def compute_all(date: str) -> dict[str, int]:
-    """Compute 33 factors + rolling Z-score for one trade date.
+    """Compute 31 factors + rolling Z-score for one trade date.
 
     Parameters:
         date: ``YYYY-MM-DD`` (e.g. ``"2026-08-07"``). Normalised to
               ``YYYYMMDD`` internally.
 
     Returns:
-        ``{factor_name: rows_written}`` for the 33 factors owned by T4.
+        ``{factor_name: rows_written}`` for the 31 factors owned by T4.
 
     Steps:
         1. Load universe (Top-1000 by liquidity, fixed set).
         2. For each stock: load parquet; compute 8 technical + 1
-           a_share_specific (price_to_recent_high_pct); rest of the 33
+           a_share_specific (price_to_recent_high_pct); rest of the 31
            via DB queries.
         3. UPSERT factorValue into dailyfactor (one batch per factor).
-        4. Re-standardise: for each factor, compute (mean, std) across
-           the universe's same-day distribution using the past 60 days
-           of raw values per factor name, then overwrite factorZscore.
+        4. Per-stock rolling z-score: for each factor, walk every
+           (code) series sorted by tradeDate and write the rolling
+           60-day z-score (zscore = NULL for the first 59 obs / flat
+           series).
         5. Standardisation also touches the 6 sentiment factors (T3's
            factorValue is preserved; their existing zscore is replaced).
     """
-    date_yyyymmdd = date.replace("-", "")
+    date_yyyymmdd = _norm_date(date)
+    if not date_yyyymmdd:
+        raise ValueError(f"invalid date: {date!r}")
     codes = _load_universe_codes()
     if not codes:
         log.error("universe is empty")
         return {}
-    log.info("compute_all %s: universe=%d codes", date, len(codes))
+    log.info("compute_all %s: universe=%d codes", date_yyyymmdd, len(codes))
 
     # Pre-load all per-stock histories (technical factors are vectorised
     # in pandas; cheap to do up-front).
@@ -525,40 +630,21 @@ def compute_all(date: str) -> dict[str, int]:
     for code in codes:
         factors: dict[str, float | None] = {}
 
-        # 8 technical (vectorised across full history; we only write
-        # the T-day slice to dailyfactor).
+        # 8 technical + price_to_recent_high_pct (vectorised across full
+        # history; we only write the T-day slice to dailyfactor).
         df = histories.get(code)
         if df is not None and not df.empty:
             tech_all = _compute_technical(df)
-            # T-day slice
-            df_t = df[df["date"].dt.strftime("%Y-%m-%d") == date]
-            if not df_t.empty:
-                t_idx = df_t.index[0]
+            # T-day slice — note the index is compact YYYYMMDD, so look
+            # up by the normalised date directly.
+            if date_yyyymmdd in tech_all["amplitude"].index:
                 for fname, series in tech_all.items():
-                    val = series.iloc[t_idx] if t_idx < len(series) else None
-                    factors[fname] = _safe_float(val)
-                # price_to_recent_high_pct
-                cur_close = _safe_float(df_t["close"].iloc[0])
-                hist60_high = _safe_float(df["high"].tail(60).max())
-                if cur_close is not None and hist60_high and hist60_high > 0:
-                    factors["price_to_recent_high_pct"] = (
-                        cur_close - hist60_high
-                    ) / hist60_high
-                else:
-                    factors["price_to_recent_high_pct"] = None
+                    factors[fname] = _safe_float(series.loc[date_yyyymmdd])
             else:
-                for fname in (
-                    "amplitude", "volume_ratio", "turnover_pct", "rsi_6",
-                    "kdj_k", "kdj_j", "upper_shadow_ratio",
-                    "close_momentum_20d", "price_to_recent_high_pct",
-                ):
+                for fname in PARQUET_FACTOR_NAMES:
                     factors[fname] = None
         else:
-            for fname in (
-                "amplitude", "volume_ratio", "turnover_pct", "rsi_6",
-                "kdj_k", "kdj_j", "upper_shadow_ratio",
-                "close_momentum_20d", "price_to_recent_high_pct",
-            ):
+            for fname in PARQUET_FACTOR_NAMES:
                 factors[fname] = None
 
         # 6 capital
@@ -586,13 +672,14 @@ def compute_all(date: str) -> dict[str, int]:
     if upsert_payload:
         _upsert_factor_values(upsert_payload)
 
-    # ---- Step 4: re-standardise all 39 factors (incl. sentiment) ----------
+    # ---- Step 4: per-stock rolling 60d z-score -----------------------------
     # The standardisation step is what proves the calc is correct — it
-    # uses the past 60 days of factorValue across the universe and writes
-    # factorZscore per the cross-section definition.
-    written = _restandardise(date_yyyymmdd, factor_names)
+    # reads every (code, factorName) series from dailyfactor, sorts by
+    # tradeDate (mixed YYYY-MM-DD / YYYYMMDD tolerated via _norm_date),
+    # and writes the rolling(60, min_periods=60) z-score per code.
+    written = _restandardise(factor_names)
 
-    log.info("compute_all %s done: %s", date, written)
+    log.info("compute_all %s done: %s", date_yyyymmdd, written)
     return written
 
 
@@ -611,59 +698,67 @@ def _upsert_factor_values(payload: list[tuple]) -> None:
     log.info("UPSERTed %d factorValue rows", len(payload))
 
 
-def _restandardise(date_yyyymmdd: str, factor_names: list[str]) -> dict[str, int]:
-    """Compute cross-section 60-day zscore per factor; UPSERT factorZscore.
+def _restandardise(factor_names: list[str]) -> dict[str, int]:
+    """Compute **per-stock rolling 60d z-score** per factor; UPSERT factorZscore.
 
-    For each factor, pulls the past 60 days of ``factorValue`` across
-    the universe and writes a per-day cross-section (mean, std). Then
-    UPSERTs ``(value - mean) / std`` for the (date, code) rows where
-    valid count >= MIN_CODES_FOR_STD.
+    For each factor:
+      1. Pull every (tradeDate, code, factorValue) row for that factor
+         from ``dailyfactor``, normalising ``tradeDate`` to compact
+         ``YYYYMMDD`` (Fix 4 tolerance).
+      2. Group by ``code``; for each code, sort its observations by
+         tradeDate and compute ``(value - rolling_mean) / rolling_std``
+         using ``pandas.Series.rolling(60, min_periods=60)``.
+      3. UPSERT ``factorZscore`` for every (tradeDate, code) pair.
+         NULL when the rolling window hasn't filled yet or the series
+         is flat (std <= ``STD_EPS``).
+
+    Per-stock series normalisation is **never** touched by this step —
+    only ``factorZscore`` is overwritten.
     """
     written_counts: dict[str, int] = {}
-    # Build a date list — we use only dates that actually have at least
-    # one row for each factor; absent trading days contribute to the
-    # 60-day count by simply not existing (window is bounded by
-    # date_distance, not by counting placeholders).
+
     for fname in factor_names:
         rows = query(
             "SELECT tradeDate, code, factorValue FROM dailyfactor "
-            "WHERE factorName = %s "
-            "AND tradeDate BETWEEN DATE_FORMAT(DATE_SUB(%s, INTERVAL %s DAY), '%%Y%%m%%d') AND %s",
-            (fname, f"{date_yyyymmdd[:4]}-{date_yyyymmdd[4:6]}-{date_yyyymmdd[6:8]}",
-             LOOKBACK_ZSCORE, date_yyyymmdd),
+            "WHERE factorName = %s",
+            (fname,),
         )
         if not rows:
             written_counts[fname] = 0
             continue
 
-        # Cross-section per day
-        by_date: dict[str, dict[str, float | None]] = {}
+        # Group by code → ordered per-stock series.
+        series_by_code: dict[str, dict[str, float | None]] = {}
         for r in rows:
-            d = r["tradeDate"]
-            by_date.setdefault(d, {})[r["code"]] = r["factorValue"]
+            d = _norm_date(r["tradeDate"])
+            series_by_code.setdefault(r["code"], {})[d] = (
+                float(r["factorValue"]) if r["factorValue"] is not None else None
+            )
 
         updates: list[tuple] = []
-        for d, code_vals in by_date.items():
-            vals = [v for v in code_vals.values() if v is not None]
-            if len(vals) < MIN_CODES_FOR_STD:
-                # Mark all codes that day as NULL
-                for code, val in code_vals.items():
-                    updates.append((None, d, code, fname))
-                continue
-            arr = np.array(vals, dtype=float)
-            mu = float(arr.mean())
-            std = float(arr.std(ddof=0))
-            if std < 1e-12:
-                for code, val in code_vals.items():
-                    if val is not None:
-                        updates.append((None, d, code, fname))
-                continue
-            for code, val in code_vals.items():
-                if val is None:
+        for code, obs in series_by_code.items():
+            # Sort by compact YYYYMMDD; pandas string sort is correct
+            # because YYYYMMDD is lex-sort-equivalent to time-sort.
+            sorted_dates = sorted(obs.keys())
+            vals = pd.Series(
+                [obs[d] for d in sorted_dates],
+                index=sorted_dates,
+                dtype=float,
+            )
+            win_mean = vals.rolling(
+                window=LOOKBACK_ZSCORE, min_periods=ZSCORE_MIN_PERIODS
+            ).mean()
+            win_std = vals.rolling(
+                window=LOOKBACK_ZSCORE, min_periods=ZSCORE_MIN_PERIODS
+            ).std()
+            with np.errstate(divide="ignore", invalid="ignore"):
+                z = (vals - win_mean) / win_std
+            for d in sorted_dates:
+                zi = z[d]
+                if pd.isna(zi) or win_std[d] is None or win_std[d] <= STD_EPS:
                     updates.append((None, d, code, fname))
                 else:
-                    z = (val - mu) / std
-                    updates.append((z, d, code, fname))
+                    updates.append((float(zi), d, code, fname))
 
         if updates:
             with get_conn() as conn:
@@ -679,6 +774,54 @@ def _restandardise(date_yyyymmdd: str, factor_names: list[str]) -> dict[str, int
     return written_counts
 
 
+def backfill_parquet_factors(end_date_yyyymmdd: str, window_days: int = 120) -> int:
+    """Write the 9 parquet-derived factors for every trading day in
+    ``[end_date - window_days, end_date]`` so the rolling 60d z-score
+    has enough history to produce non-NULL values for verification.
+
+    The 9 factors (``amplitude``, ``volume_ratio``, ``turnover_pct``,
+    ``rsi_6``, ``kdj_k``, ``kdj_j``, ``upper_shadow_ratio``,
+    ``close_momentum_20d``, ``price_to_recent_high_pct``) are the only
+    ones whose raw spine lives entirely inside the parquet. Every other
+    factor's raw spine comes from upstream akshare / events whose
+    history is not in v1, so we cannot honestly backfill them.
+
+    Parameters:
+        end_date_yyyymmdd: compact ``YYYYMMDD`` of the latest trading
+            date to backfill.
+        window_days: how many calendar days back to scan (we then trim
+            to the trading dates the parquet actually contains).
+
+    Returns:
+        Number of ``dailyfactor`` rows written.
+    """
+    end = datetime.strptime(_norm_date(end_date_yyyymmdd), "%Y%m%d").date()
+    codes = _load_universe_codes()
+    if not codes:
+        return 0
+    cutoff = (end - timedelta(days=window_days)).isoformat()
+
+    payload: list[tuple] = []
+    for code in codes:
+        df = _load_one_parquet(code)
+        if df is None or df.empty:
+            continue
+        df = df[df["date"] >= pd.Timestamp(cutoff)]
+        if df.empty:
+            continue
+        tech_all = _compute_technical(df)
+        amp = tech_all["amplitude"]
+        for d in amp.index:
+            for fname in PARQUET_FACTOR_NAMES:
+                v = tech_all[fname].loc[d]
+                payload.append((d, code, fname, _safe_float(v), None))
+
+    if not payload:
+        return 0
+    _upsert_factor_values(payload)
+    return len(payload)
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -690,9 +833,22 @@ def _cli():
     ap = argparse.ArgumentParser()
     ap.add_argument("--date", default="2026-08-07",
                     help="YYYY-MM-DD; default = latest parquet trade date")
+    ap.add_argument("--normalise-dates", action="store_true",
+                    help="Run ``normalise_trade_dates()`` first (idempotent)")
+    ap.add_argument("--backfill", action="store_true",
+                    help="Backfill parquet-derived factors over the trailing "
+                         "window before computing today's slice")
+    ap.add_argument("--backfill-window", type=int, default=120,
+                    help="Calendar days back for the backfill (default 120)")
     args = ap.parse_args()
 
+    if args.normalise_dates:
+        normalise_trade_dates()
+
     t0 = time.time()
+    if args.backfill:
+        n = backfill_parquet_factors(args.date, window_days=args.backfill_window)
+        log.info("backfilled %d parquet-factor rows", n)
     res = compute_all(args.date)
     dt = time.time() - t0
     log.info("compute_all(%s) in %.1fs", args.date, dt)
