@@ -14,11 +14,25 @@ export const runtime = "nodejs";
 // return an empty array.
 //
 // GC-4: only LightGBM+LR rows are written; no filter needed.
+// Accepts both "YYYY-MM-DD" and "YYYYMMDD"; normalizes to compact YYYYMMDD
+// to match the tradeDate column in MySQL. Mirrors scripts/factor_pipeline/
+// compute_factors.py::_norm_date.
+function normalizeTradeDate(input: string | null | undefined): string {
+  if (!input) return "";
+  return input.replace(/-/g, "");
+}
+
+// Beijing (UTC+8) default: shift +8h so the day boundary aligns with
+// Asia/Shanghai, not UTC. Pattern matches platform/src/app/api/admin/
+// reports/route.ts:94.
+function todayInBeijing(): string {
+  return new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10).replace(/-/g, "");
+}
+
 export const GET = apiHandler(async (req: NextRequest) => {
   await requirePermission("report:export");
-  const date =
-    req.nextUrl.searchParams.get("date") ??
-    new Date().toISOString().slice(0, 10);
+  const rawDate = req.nextUrl.searchParams.get("date");
+  const date = normalizeTradeDate(rawDate) || todayInBeijing();
   const limitRaw = req.nextUrl.searchParams.get("limit");
   // Clamp to [1, 200] — caller mistakes (limit=99999) shouldn't DOS the DB.
   const limit = Math.min(200, Math.max(1, Number(limitRaw ?? "20") || 20));
