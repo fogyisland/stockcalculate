@@ -509,18 +509,14 @@ def compute_sentiment_factors(code: str, trade_date: str) -> dict[str, float | N
             # No variance in the 20 prior days → no z-score; report None.
             post_vol_chg_5d = None
 
-    # sentiment_extreme: 1 if abs(zscore of sentiment_score_5d across the
-    # universe for this trade_date) > 2, else 0. We compute a per-stock
-    # zscore using the same-day distribution. To keep this function
-    # stock-local we leave it as the abs value normalised to a 0-1 flag
-    # via |sentiment_score_5d| > 0.5 proxy when cross-section stats are
-    # unavailable; the per-day computation lives in
+    # sentiment_extreme: continuous cross-section zscore of
+    # sentiment_score_5d across all codes on this trade_date. Sign is
+    # preserved (positive = above-mean optimism, negative = below-mean).
+    # Per-stock we cannot know the cross-section stats, so we leave the
+    # value as None here; the per-day computation lives in
     # ``compute_universe_sentiment_factors`` below which runs the proper
     # cross-section zscore across all codes that have data that day.
     sentiment_extreme: float | None = None
-    if sentiment_score_5d is not None:
-        # Local proxy — replaced by cross-section value in the batch fn.
-        sentiment_extreme = 1.0 if abs(sentiment_score_5d) > 0.5 else 0.0
 
     return {
         "post_vol_5d": post_vol_5d,
@@ -563,18 +559,25 @@ def compute_universe_sentiment_factors(trade_date: str) -> int:
     extreme_map: dict[str, float | None] = {}
     if scores_for_day:
         vals = [v for _, v in scores_for_day]
-        mu = sum(vals) / len(vals)
-        var = sum((v - mu) ** 2 for v in vals) / len(vals)
-        std = var ** 0.5
-        for code, v in scores_for_day:
-            if std > 1e-9 and abs((v - mu) / std) > 2.0:
-                extreme_map[code] = 1.0
+        # Need at least 2 valid codes for a meaningful zscore; if the
+        # day's distribution is degenerate (std==0) the zscore is
+        # undefined, so write NULL for every code that day rather than
+        # emitting a misleading 0 or constant value.
+        if len(vals) >= 2:
+            mu = sum(vals) / len(vals)
+            var = sum((v - mu) ** 2 for v in vals) / len(vals)
+            std = var ** 0.5
+            if std > 1e-9:
+                for code, v in scores_for_day:
+                    extreme_map[code] = (v - mu) / std
+                # Codes with no sentiment_score get None (NULL reason)
+                for code in per_stock:
+                    if code not in extreme_map:
+                        extreme_map[code] = None
             else:
-                extreme_map[code] = 0.0
-        # Codes with no sentiment_score get None (documented NULL reason)
-        for code in per_stock:
-            if code not in extreme_map:
-                extreme_map[code] = None
+                extreme_map = {c: None for c in per_stock}
+        else:
+            extreme_map = {c: None for c in per_stock}
     else:
         extreme_map = {c: None for c in per_stock}
 
