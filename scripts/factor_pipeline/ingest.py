@@ -12,12 +12,14 @@ storage with camelCase columns and the 3-tuple PK the spec mandates).
 
 GC-1: every row's ``tradeDate`` equals the input ``date`` arg, never
 auto-filled with today's date. Date-only upstream sources (announcements)
-are attributed to the *next* trading day and the row carries a visible
-flag so downstream consumers can distinguish imputed rows from
-per-row-timestamped rows.
+are attributed to the *next* trading day and the separate ``timeImputed``
+boolean on ``Announcement`` flags synthesised rows, so downstream
+consumers can distinguish imputed rows from per-row-timestamped rows
+without overloading the ``summary`` column.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import sys
@@ -503,21 +505,31 @@ def ingest_announcements(date: str) -> int:
     akshare: ``stock_notice_report(date=date)`` (eastmoney push2 — flaky via
     corp proxy; on persistent failure, returns 0).
 
-    GC-1 anti-leakage (Review Finding 1): ``stock_notice_report`` 1.18.83
-    returns **date-only** granularity — no per-row publication time. We do
-    NOT synthesise 15:30:00 for every row, because that silently moves an
-    unknown-time row onto day T (the very leak GC-1 exists to prevent).
-    Instead, every date-only row is attributed to the **next trading day**
-    (T+1) — ``annTime`` is set to ``"<T+1-YYYY-MM-DD> 15:30:00"`` so the
-    row only enters a ``has_*_5d`` rolling window starting at T+1 or
-    later. The ``summary`` column carries the literal marker
-    ``"date-imputed to <T+1>"`` so downstream consumers can tell imputed
-    rows from per-row-timestamped rows.
+    GC-1 anti-leakage (Review Finding 1, round-2): ``stock_notice_report``
+    1.18.83 returns **date-only** granularity — no per-row publication
+    time. The ingest layer's job is to record what was published and
+    **when** as faithfully as the upstream allows; it is **not** its job
+    to drop rows that look risky. Filtering by public-availability is
+    Task 4's responsibility (it has the rolling-window context).
 
-    AnnTime / summary format examples:
-      - ``annTime="2026-08-12 15:35:00", summary=""``  (genuine upstream time)
-      - ``annTime="2026-08-13 15:30:00", summary="date-imputed to 20260813"``
-        (date-only row attributed to T+1)
+    Concretely:
+
+    * **Row carries a genuine intraday timestamp** (e.g. ``09:30``,
+      ``15:35``): STORE it with its true ``annTime`` exactly as published.
+      The timestamp itself carries the meaning; do not drop it.
+    * **Row has no per-row time** (date-only upstream): attribute to the
+      **next trading day** (``T+1``) at ``15:30:00`` and set
+      ``timeImputed = true``. This is the conservative default: downstream
+      consumers can exclude imputed rows in one query, and the row is
+      never silently stamped on T (the round-1 leak).
+    * **``summary`` column** is reserved for the announcement's actual
+      summary text (spec §2.3). It is never overloaded with metadata
+      (round-1 wrote ``"date-imputed to <T+1>"`` here, which destroyed
+      the column). The ``timeImputed`` boolean carries the flag instead.
+
+    AnnTime / timeImputed format examples:
+      - ``annTime="2026-08-12 09:30:00", timeImputed=0``  (genuine upstream time)
+      - ``annTime="2026-08-13 15:30:00", timeImputed=1``  (date-only row attributed to T+1)
     """
     df = _retry(ak.stock_notice_report, date=date)
     if df is None or df.empty:
@@ -542,26 +554,27 @@ def ingest_announcements(date: str) -> int:
         code = _safe_str(r.get("代码"))
         if not (code and title):
             continue
-        # Synthesise stable annId (no upstream 公告ID field).
-        # Content-deterministic (no row index) so re-runs dedupe via the PK.
-        ann_id = f"em_{date}_{code}_{abs(hash(title)) % 10**10}"
+        # Deterministic, cross-process stable annId.
+        # ``hash(title)`` is randomised per process (PEP 456 / PYTHONHASHSEED)
+        # so two separate runs would produce different annIds for the same
+        # announcement; INSERT IGNORE would never dedupe and the table
+        # couldn't be safely appended to. ``hashlib.sha1`` is stable across
+        # processes and Unicode-safe.
+        title_hash = hashlib.sha1(title.encode("utf-8")).hexdigest()[:12]
+        ann_id = f"em_{date}_{code}_{title_hash}"
 
         raw_time = _safe_str(r.get("公告时间")) or _safe_str(r.get("公告日期"))
         # Detect genuine row-level time (e.g. "2026-08-12 15:35:00" or
         # "...T15:35:00..."): when a hh:mm pair is present, honour it.
         hhmm = _parse_hhmm(raw_time) if raw_time else None
         if hhmm is not None:
-            # GC-1: a per-row timestamp earlier than 15:30 means the
-            # announcement was published during T's session — it must not
-            # feed T's features. We drop the row (logged for traceability).
-            if hhmm < (15, 30):
-                log.info(
-                    "announcement dropped (intraday): code=%s hhmm=%02d:%02d title=%s",
-                    code, hhmm[0], hhmm[1], title[:30],
-                )
-                continue
+            # Round-1 fix dropped intraday rows (< 15:30) outright. That
+            # was inverted: an announcement published at 09:30 on day T
+            # WAS public before T's 15:00 close, so it is legitimate input
+            # to T's features. The timestamp carries the semantics; let
+            # Task 4 filter with `annTime <= '<T> 15:00:00'`.
             ann_time_str = raw_time
-            summary_marker = ""
+            time_imputed = False
         else:
             # No per-row time. Attribute to NEXT trading day (T+1) so the
             # row is information first usable on T+1 — never silently on T.
@@ -571,7 +584,7 @@ def ingest_announcements(date: str) -> int:
                 )
                 continue
             ann_time_str = f"{next_td[:4]}-{next_td[4:6]}-{next_td[6:8]} 15:30:00"
-            summary_marker = f"date-imputed to {next_td}"
+            time_imputed = True
 
         ann_type, impact = classify(title)
         rows.append(
@@ -581,8 +594,9 @@ def ingest_announcements(date: str) -> int:
                 ann_time_str,
                 ann_type,
                 title,
-                summary_marker,
+                "",  # summary — left empty; reserved for real content
                 impact,
+                time_imputed,
                 _now_naive(),
             )
         )
@@ -590,8 +604,8 @@ def ingest_announcements(date: str) -> int:
         executemany(
             """INSERT IGNORE INTO announcement
                   (annId, code, annTime, annType, title, summary,
-                   sentimentImpact, createdAt)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
+                   sentimentImpact, timeImputed, createdAt)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
             rows,
         )
     return len(rows)
@@ -843,7 +857,7 @@ if __name__ == "__main__":
     elif args.which == "announcements":
         for r in query(
             "SELECT annId, code, annTime, annType, sentimentImpact, "
-            "       CASE WHEN summary LIKE 'date-imputed%%' THEN 1 ELSE 0 END AS imputed "
+            "       timeImputed AS imputed, summary "
             "FROM announcement "
             "WHERE annTime LIKE %s LIMIT 3",
             (f"{args.date}%",),

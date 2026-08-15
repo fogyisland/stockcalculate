@@ -210,6 +210,7 @@ model Announcement {
   title           String?
   summary         String?
   sentimentImpact String?
+  timeImputed     Boolean  @default(false)
   createdAt       DateTime
 }
 
