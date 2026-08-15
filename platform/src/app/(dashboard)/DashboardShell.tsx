@@ -9,13 +9,22 @@ import {
   FileTextOutlined,
   CloudDownloadOutlined,
   TeamOutlined,
-  ScheduleOutlined
+  ScheduleOutlined,
+  ExperimentOutlined
 } from "@ant-design/icons";
 import Link from "next/link";
 import type { MenuProps } from "antd";
 import { UserMenu } from "@/components/UserMenu";
 
-const MENU_ITEMS = [
+interface MenuItemDef {
+  key: string;
+  icon?: React.ReactNode;
+  label: React.ReactNode;
+  perm?: string;
+  children?: MenuItemDef[];
+}
+
+const MENU_ITEMS: MenuItemDef[] = [
   { key: "/dashboard", icon: <LineChartOutlined />, label: <Link href="/dashboard">概览</Link> },
   { key: "/data", icon: <DatabaseOutlined />, label: <Link href="/data">数据浏览</Link>, perm: "data:read" },
   { key: "/screener", icon: <FilterOutlined />, label: <Link href="/screener">选股器</Link>, perm: "screener:run" },
@@ -25,7 +34,21 @@ const MENU_ITEMS = [
   { key: "/jobs", icon: <CloudDownloadOutlined />, label: <Link href="/jobs">采集管理</Link>, perm: "job:run" },
   { key: "/users", icon: <TeamOutlined />, label: <Link href="/users">用户管理</Link>, perm: "admin:user" },
   { key: "/reports", icon: <FileTextOutlined />, label: <Link href="/reports">报告中心</Link>, perm: "report:export" },
-  { key: "/admin/reports", icon: <ScheduleOutlined />, label: <Link href="/admin/reports">报告调度</Link>, perm: "report:config" }
+  { key: "/admin/reports", icon: <ScheduleOutlined />, label: <Link href="/admin/reports">报告调度</Link>, perm: "report:config" },
+  // Phase 11 T9 — user-facing predictions page (gated by report:export, matches the API).
+  { key: "/predictions", icon: <ThunderboltOutlined />, label: <Link href="/predictions">预测</Link>, perm: "report:export" },
+  // Phase 11 T9 — admin sub-menu. Children inherit the parent's `report:config` perm.
+  {
+    key: "/admin/predictions",
+    icon: <ExperimentOutlined />,
+    label: <Link href="/admin/predictions">预测管理</Link>,
+    perm: "report:config",
+    children: [
+      { key: "/admin/predictions", label: <Link href="/admin/predictions">概览</Link> },
+      { key: "/admin/predictions/operations", label: <Link href="/admin/predictions/operations">触发操作</Link> },
+      { key: "/admin/factors", label: <Link href="/admin/factors">因子库</Link> },
+    ],
+  },
 ];
 
 interface Props {
@@ -36,9 +59,18 @@ interface Props {
 }
 
 export function DashboardShell({ username, displayName, permissions, children }: Props) {
+  // Filter by perm. Parent must pass; children inherit the parent perm (we
+  // don't store per-child perms in the source). The parent's perm check
+  // already gates the whole sub-tree, so a user with report:config sees
+  // all 3 children; a user without it sees none.
   const items: MenuProps["items"] = MENU_ITEMS
-    .filter(m => !m.perm || permissions.includes(m.perm))
-    .map(({ key, icon, label }) => ({ key, icon, label }));
+    .filter((m) => !m.perm || permissions.includes(m.perm))
+    .map((m) => {
+      const { key, icon, label, children } = m;
+      return children
+        ? { key, icon, label, children: children.map((c) => ({ key: c.key, label: c.label })) }
+        : { key, icon, label };
+    });
 
   return (
     <Layout style={{ minHeight: "100vh" }}>
