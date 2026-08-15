@@ -54,3 +54,26 @@ def query(sql: str, params: tuple = ()) -> list[dict]:
 def query_one(sql: str, params: tuple = ()) -> dict | None:
     rows = query(sql, params)
     return rows[0] if rows else None
+
+
+def write_factor(trade_date: str, code: str, factor_name: str, value, zscore=None) -> None:
+    """Idempotent UPSERT of one (tradeDate, code, factorName) row into ``dailyfactor``.
+
+    Thin helper added in Task 3 so factor-write call sites stay readable
+    instead of repeating the ``INSERT ... ON DUPLICATE KEY UPDATE`` SQL
+    each time. Existing call sites in ``ingest.py`` use ``executemany``
+    with the full SQL because they batch by hundreds; this helper is for
+    single-row writes (sentiment factors per stock-day from the guba
+    pipeline). CamelCase column names match the Prisma schema.
+    """
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """INSERT INTO dailyfactor
+                      (tradeDate, code, factorName, factorValue, factorZscore)
+                   VALUES (%s, %s, %s, %s, %s)
+                   ON DUPLICATE KEY UPDATE
+                      factorValue  = VALUES(factorValue),
+                      factorZscore = VALUES(factorZscore)""",
+                (trade_date, code, factor_name, value, zscore),
+            )
