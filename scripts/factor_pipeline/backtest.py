@@ -293,12 +293,12 @@ def _metrics(daily_pnl: list[float], trades: list[dict]) -> dict:
     n_trades = len(trades)
     n_wins = sum(1 for t in trades if t["ret"] > 0)
     win_rate = float(n_wins / n_trades) if n_trades else 0.0
-    # Hit rate on the strong class: fraction of long-side trades whose
-    # underlying prediction was 'strong' (probStrong > 0.5).
-    long_trades = [t for t in trades if t.get("side", 1) == 1]
+    # Hit rate on the strong class: precision of the strong-predicted bucket,
+    # i.e. fraction of trades predicted 'strong' that actually returned > +3%.
+    strong_trades = [t for t in trades if t.get("pred_class") == "strong"]
     hit_rate_strong = (
-        sum(1 for t in long_trades if t.get("pred_class") == "strong") / len(long_trades)
-        if long_trades else 0.0
+        sum(1 for t in strong_trades if t.get("ret", 0.0) > 0.03) / len(strong_trades)
+        if strong_trades else 0.0
     )
     return {
         "total_return": total_return,
