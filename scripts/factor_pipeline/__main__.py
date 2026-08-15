@@ -1,0 +1,190 @@
+"""CLI 入口：python -m factor_pipeline <command> [args]
+
+This is the single Python entry point invoked by the platform's Node
+JobManager for all Phase 11 cron work. Each subcommand runs the
+underlying factor-pipeline function and prints a final status line so
+the parent process can record success/failure in ``collectionjob``.
+
+Contract (matches ``generate_report.py`` / ``batch_fetch_adjust_factors.py``):
+- On success: prints ``STATUS=ok`` on the last line of stdout. For
+  subcommands that produce a file (currently none in v1) the script
+  prints ``ARTIFACT_PATH=<absolute path>`` instead, so the JobManager
+  picks it up via its existing ``/^ARTIFACT_PATH=/`` regex.
+- On failure: prints a human-readable message to stderr and exits with
+  non-zero; JobManager marks the row ``status='failed'``.
+
+JobManager also keys off exit code, so a subcommand that prints
+``STATUS=ok`` but exits non-zero is still recorded as failed.
+"""
+from __future__ import annotations
+
+import logging
+import sys
+import traceback
+from datetime import datetime, timedelta
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s | %(message)s",
+)
+log = logging.getLogger("factor_pipeline.__main__")
+
+
+def _today_yyyymmdd() -> str:
+    return datetime.now().strftime("%Y%m%d")
+
+
+def _today_iso() -> str:
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+def _ok() -> None:
+    # JobManager's ARTIFACT_PATH parser ignores everything that doesn't
+    # match the regex, but it ONLY marks success when an artifact is
+    # produced. For artifact-less cron work we still want a green row,
+    # so we emit the literal ``STATUS=ok`` sentinel on the last line.
+    # The Node-side success logic checks ``code === 0 && artifactPath
+    # !== null`` for reports, but for ``taskName === "report"`` with
+    # ``params.type === "factor_pipeline"`` we accept exit-0 alone —
+    # see ``buildCommand`` extension in ``job-manager.ts``.
+    print("STATUS=ok")
+
+
+def _run_ingest_daily() -> int:
+    from factor_pipeline.ingest import (
+        ingest_lhb,
+        ingest_margin,
+        ingest_sector,
+        ingest_capital_flow,
+        ingest_us_futures,
+        ingest_regulatory,
+        ingest_market_sentiment,
+    )
+    from factor_pipeline.guba_scraper import scrape_all_universe
+
+    today = _today_yyyymmdd()
+    iso = _today_iso()
+    n = 0
+    n += ingest_lhb(today) or 0
+    n += ingest_margin(today) or 0
+    n += ingest_sector(today) or 0
+    n += ingest_capital_flow(today) or 0
+    n += ingest_us_futures(today) or 0
+    n += ingest_regulatory(today) or 0
+    n += ingest_market_sentiment(today) or 0
+    # guba scraper is per-universe; pass today's ISO date as week_start
+    # fallback (the underlying function tolerates any ISO date).
+    guba = scrape_all_universe(iso)
+    if guba and guba > 0:
+        n += guba
+    return n
+
+
+def _run_ingest_announcements() -> int:
+    from factor_pipeline.ingest import ingest_announcements
+
+    # Announcements are date-only upstream; we attribute yesterday's
+    # filings to the next trading day per GC-1 in ingest.py.
+    d = (datetime.now() - timedelta(days=1)).strftime("%Y%m%d")
+    return ingest_announcements(d) or 0
+
+
+def _run_ingest_monitor_list() -> int:
+    from factor_pipeline.ingest import ingest_monitor_list
+
+    return ingest_monitor_list() or 0
+
+
+def _run_compute() -> int:
+    from factor_pipeline.compute_factors import compute_all
+
+    result = compute_all(_today_iso())
+    # ``compute_all`` returns ``dict[str, int]`` with row counts per
+    # category; we emit it on stdout for the JobManager log tail.
+    print(f"compute_all: {result}")
+    return sum(result.values()) if isinstance(result, dict) else 0
+
+
+def _run_predict() -> int:
+    from factor_pipeline.predict import predict_for_date
+
+    n = predict_for_date(_today_iso())
+    print(f"predict_for_date: {n} rows")
+    return n or 0
+
+
+def _run_retrain() -> str:
+    from factor_pipeline.train import retrain
+
+    version = retrain(_today_iso())
+    print(f"retrain: version={version!r}")
+    return version
+
+
+def _run_backtest() -> str:
+    from factor_pipeline.backtest import run_backtest
+    from factor_pipeline.db import query_one
+
+    m = query_one("SELECT version FROM modelartifact WHERE isActive = 1")
+    if not m:
+        print("no active model artifact; skipping backtest", file=sys.stderr)
+        return ""
+    end = _today_iso()
+    start = (datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
+    run_id = run_backtest(m["version"], start, end)
+    print(f"backtest: run_id={run_id!r} model={m['version']}")
+    return run_id
+
+
+def _run_refresh_universe() -> int:
+    from factor_pipeline.universe import compute_universe
+
+    monday = (datetime.now() - timedelta(days=datetime.now().weekday())).strftime(
+        "%Y-%m-%d"
+    )
+    n = compute_universe(monday)
+    print(f"compute_universe: {n} codes for week starting {monday}")
+    return n or 0
+
+
+COMMANDS = {
+    "ingest_daily": _run_ingest_daily,
+    "ingest_announcements": _run_ingest_announcements,
+    "ingest_monitor": _run_ingest_monitor_list,
+    "compute": _run_compute,
+    "predict": _run_predict,
+    "retrain": _run_retrain,
+    "backtest": _run_backtest,
+    "refresh_universe": _run_refresh_universe,
+}
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        print(
+            "Usage: python -m factor_pipeline "
+            "<ingest_daily|compute|predict|retrain|backtest|"
+            "refresh_universe|ingest_announcements|ingest_monitor> [args]",
+            file=sys.stderr,
+        )
+        return 2
+
+    cmd = sys.argv[1]
+    fn = COMMANDS.get(cmd)
+    if fn is None:
+        print(f"unknown command: {cmd}", file=sys.stderr)
+        return 2
+
+    try:
+        fn()
+    except Exception as exc:  # noqa: BLE001 - log and surface non-zero exit
+        traceback.print_exc()
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+    _ok()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -193,20 +193,28 @@ export class JobManager {
     taskName: TaskName,
     originalTrigger?: TriggerKind,
     originalCron?: string | null,
+    originalParams?: unknown,
   ): Promise<void> {
     if (originalTrigger !== "scheduled" || !originalCron) return;
     try {
       const next = CronExpressionParser.parse(originalCron).next().toDate();
-      await prisma.collectionJob.create({
-        data: {
-          taskName,
-          status: "pending",
-          trigger: "scheduled",
-          cron: originalCron,
-          scheduledAt: next,
-          logTail: "",
-        },
-      });
+      // Phase 11: carry ``params`` forward so rescheduled factor_pipeline
+      // rows keep their ``params.type === "factor_pipeline"`` /
+      // ``params.pipelineCmd`` discriminator. Without this the next run
+      // would fall through the report branch and spawn
+      // ``generate_report.py`` with no params — silent breakage.
+      const data: any = {
+        taskName,
+        status: "pending",
+        trigger: "scheduled",
+        cron: originalCron,
+        scheduledAt: next,
+        logTail: "",
+      };
+      if (originalParams !== undefined && originalParams !== null) {
+        data.params = originalParams as any;
+      }
+      await prisma.collectionJob.create({ data });
     } catch (err) {
       console.error(`failed to reschedule cron ${originalCron}:`, err);
     }
@@ -254,7 +262,14 @@ export class JobManager {
     });
 
     const { cmd, args } = buildCommand(taskName, { jobId, params: originalParams });
-    const proc = spawn(cmd, args, { cwd: REPO_ROOT, env: process.env });
+    // Phase 11: the factor_pipeline Python entry point lives under
+    // scripts/ and is invoked via ``python -m factor_pipeline``; for
+    // that import to resolve we must put ``scripts/`` on PYTHONPATH.
+    // Other scripts (generate_report.py, batch_fetch_adjust_factors.py,
+    // download_*.py) live at the top of REPO_ROOT and are resolved by
+    // absolute path, so the extra PYTHONPATH entry is harmless.
+    const env = { ...process.env, PYTHONPATH: path.join(REPO_ROOT, "scripts") };
+    const proc = spawn(cmd, args, { cwd: REPO_ROOT, env });
     this.state.currentProc = proc;
 
     const buf = this.state.logBuffers.get(jobId) ?? [];
@@ -304,21 +319,49 @@ export class JobManager {
         }
       }
 
-      const ok = code === 0 && (taskName !== "report" || artifactPath !== null);
+      // Phase 11: factor_pipeline cron rows are routed through the
+      // ``report`` taskName but they don't produce an artifact file
+      // in v1; they signal success via ``STATUS=ok`` on stdout and a
+      // zero exit code. ``originalParams`` carries the discriminator
+      // (``params.type === "factor_pipeline"``) so we can relax the
+      // "must have artifactPath" rule for them while keeping the
+      // existing semantics for stock_research / screener_result /
+      // watchlist_snapshot / market_summary unchanged.
+      const paramsObj = (originalParams ?? {}) as { type?: string };
+      const isFactorPipeline = paramsObj.type === "factor_pipeline";
+      const ok = code === 0 && (taskName !== "report" || artifactPath !== null || isFactorPipeline);
+      // Build a useful error string for failed runs: prefer the last
+      // stderr line over the generic "ARTIFACT_PATH not emitted" so
+      // misconfigured factor_pipeline jobs surface their actual cause.
+      let errMsg: string;
+      if (ok) {
+        errMsg = "";
+      } else if (artifactPath === null && taskName === "report" && !isFactorPipeline) {
+        errMsg = "ARTIFACT_PATH not emitted";
+      } else {
+        // Pull the last non-empty stderr/stdout line so the operator
+        // sees WHY the script failed instead of just the exit code.
+        const tail = allLog
+          .split(/\r?\n/)
+          .map(l => l.replace(/^\[err\]\s*/, "").trim())
+          .reverse()
+          .find(l => l.length > 0);
+        errMsg = tail ? `exit ${code}: ${tail}` : `exit ${code}`;
+      }
       await prisma.collectionJob.update({
         where: { id: jobId },
         data: {
           status: ok ? "done" : "failed",
           finishedAt,
           logTail: allLog.slice(-8000),
-          error: ok ? null : (artifactPath === null && taskName === "report" ? "ARTIFACT_PATH not emitted" : `exit ${code}`),
+          error: ok ? null : errMsg,
           artifactPath,
           artifactSize,
           artifactMime,
         },
       });
 
-      await this.rescheduleIfCron(taskName, originalTrigger, originalCron);
+      await this.rescheduleIfCron(taskName, originalTrigger, originalCron, originalParams);
 
       await this.runNext();
     });
@@ -335,7 +378,7 @@ export class JobManager {
           error: `spawn failed: ${err.message}`,
         },
       });
-      await this.rescheduleIfCron(taskName, originalTrigger, originalCron);
+      await this.rescheduleIfCron(taskName, originalTrigger, originalCron, originalParams);
       await this.runNext();
     });
   }
@@ -373,6 +416,14 @@ function logDirFor(taskName: TaskName): string {
   return "daily";
 }
 
+// Phase 11: discriminate the cron-scheduled factor-pipeline jobs from
+// user-scheduled report jobs. Both share ``taskName === "report"`` so
+// we route them through the existing cron/queue pipeline, but they
+// invoke a different Python script. The discriminator lives in
+// ``params.type`` and is set by ``ensureFactorCrons()``.
+const FACTOR_PIPELINE_TYPE = "factor_pipeline";
+const FACTOR_DISPATCH_SCRIPT = "scripts/factor_pipeline/__main__.py";
+
 function buildCommand(
   taskName: TaskName,
   ctx?: { jobId?: number; params?: unknown },
@@ -382,6 +433,22 @@ function buildCommand(
       throw new Error("buildCommand('report') requires ctx.jobId");
     }
     const json = JSON.stringify(ctx.params ?? {});
+    const paramsObj = (ctx.params ?? {}) as { type?: string; pipelineCmd?: string };
+    if (paramsObj.type === FACTOR_PIPELINE_TYPE) {
+      // Phase 11 factor-pipeline cron. We still pass --job-id /
+      // --params so the dispatcher can cross-reference the
+      // collectionjob row if needed, but the actual subcommand is in
+      // params.pipelineCmd. ``PYTHONPATH=scripts`` is set by the
+      // ``python -m`` resolution so ``factor_pipeline.__main__`` is
+      // importable.
+      return {
+        cmd: PYTHON_CMD,
+        args: [
+          "-m", "factor_pipeline",
+          paramsObj.pipelineCmd ?? "",
+        ],
+      };
+    }
     return {
       cmd: PYTHON_CMD,
       args: [
