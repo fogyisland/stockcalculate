@@ -61,7 +61,9 @@ export function PredictionsPage() {
       const d = (await r.json()) as PredictResponse;
       setRows(d.predictions ?? []);
     } catch (e) {
-      setError((e as Error).message);
+      const msg = (e as Error).message;
+      setError(msg);
+      message.error(`加载失败: ${msg}`);
     } finally {
       setLoading(false);
     }

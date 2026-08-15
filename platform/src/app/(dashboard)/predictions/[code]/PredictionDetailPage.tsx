@@ -90,9 +90,15 @@ export function PredictionDetailPage({ code }: { code: string }) {
       setLoadingFactors(true);
       try {
         const r = await fetch(`/api/predictions/factors/${encodeURIComponent(code)}`);
-        if (!r.ok) return;
+        if (!r.ok) {
+          const e = (await r.json().catch(() => ({}))) as { error?: string };
+          setError(e.error ?? `HTTP ${r.status}`);
+          return;
+        }
         const d = (await r.json()) as FactorDetailResponse;
         setFactors(d.factors ?? []);
+      } catch (e) {
+        setError((e as Error).message);
       } finally {
         setLoadingFactors(false);
       }
