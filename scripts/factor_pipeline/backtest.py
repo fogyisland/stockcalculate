@@ -25,6 +25,13 @@ is a Phase 12 item.
 
 Determinism: per-day sort is stable (probaStrong descending then code
 ascending as tiebreaker); all random calls avoided.
+
+DB column mapping (BacktestRun, Phase 11 T6 review fix):
+    hitRate  <- hit_rate_strong   strong-class bucket hit rate
+                                (ret > +3% conditional on predClass='strong')
+    winRate  <- win_rate         overall fraction of trades with ret>0
+                                (diagnostic)
+Both metrics are also logged via the strategy=... log line.
 """
 from __future__ import annotations
 
@@ -443,6 +450,14 @@ def run_backtest(
 
         # Metrics + DB row.
         m = _metrics(daily, trades)
+        # Column mapping (Phase 11 T6 review fix):
+        #   hitRate  <- hit_rate_strong   (strong-class bucket: does the
+        #                                  model's high-confidence long
+        #                                  actually beat +3%? more meaningful
+        #                                  for a 3-class classifier)
+        #   winRate  <- win_rate           (overall fraction of trades with
+        #                                  ret>0; diagnostic only)
+        # Both metrics are also logged via log.info below for traceability.
         rows_to_insert.append((
             f"{run_id}_{sid}",
             start_yyyymmdd,
@@ -451,14 +466,15 @@ def run_backtest(
             m["total_return"],
             m["sharpe"],
             m["max_drawdown"],
+            m["hit_rate_strong"],
             m["win_rate"],
             str(detail_path),
         ))
         log.info(
-            "strategy=%s n_trades=%d win_rate=%.3f sharpe=%.3f "
-            "max_dd=%.3f total_ret=%.3f",
-            sid, m["n_trades"], m["win_rate"], m["sharpe"],
-            m["max_drawdown"], m["total_return"],
+            "strategy=%s n_trades=%d win_rate=%.3f hit_rate_strong=%.3f "
+            "sharpe=%.3f max_dd=%.3f total_ret=%.3f",
+            sid, m["n_trades"], m["win_rate"], m["hit_rate_strong"],
+            m["sharpe"], m["max_drawdown"], m["total_return"],
         )
 
     # Combined trades.parquet (all strategies, all rows).
@@ -495,8 +511,8 @@ def run_backtest(
     executemany(
         """INSERT INTO backtestrun
               (runId, startDate, endDate, modelVersion,
-               totalReturn, sharpe, maxDrawdown, hitRate, detailPath)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+               totalReturn, sharpe, maxDrawdown, hitRate, winRate, detailPath)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
         rows_to_insert,
     )
     log.info("wrote %d backtestrun rows for run_id=%s", len(rows_to_insert), run_id)

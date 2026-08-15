@@ -156,6 +156,7 @@ model BacktestRun {
   sharpe         Float?
   maxDrawdown    Float?
   hitRate        Float?
+  winRate        Float?
   detailPath     String?
 }
 
