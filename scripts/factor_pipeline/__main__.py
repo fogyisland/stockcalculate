@@ -147,6 +147,32 @@ def _run_refresh_universe() -> int:
     return n or 0
 
 
+def _run_factor_analysis() -> str:
+    """Phase 7 — compute correlation / daily IC / decile / coverage.
+
+    Reads --date and --lookback from sys.argv (passed by Node
+    buildCommand). Persists output to stdout as JSON; Node captures it
+    via the existing log tail mechanism and writes it to
+    FactorAnalysisRun.resultsJson.
+    """
+    import argparse
+    import json
+    from factor_pipeline.factor_analysis import run_factor_analysis
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--date", required=True)
+    ap.add_argument("--lookback", type=int, default=252)
+    # ignore any extra args from the Node side
+    args, _unknown = ap.parse_known_args(sys.argv[2:])
+
+    result = run_factor_analysis(args.date, lookback=args.lookback)
+    # Emit on stdout so the Node log tail + ARTIFACT_PATH/STATUS parser
+    # picks it up; the FactorAnalysisRun row is written from the Node
+    # side after this returns (per spec §4.3 trigger path).
+    print(json.dumps(result, ensure_ascii=False, default=str))
+    return "ok"
+
+
 COMMANDS = {
     "ingest_daily": _run_ingest_daily,
     "ingest_announcements": _run_ingest_announcements,
@@ -156,6 +182,7 @@ COMMANDS = {
     "retrain": _run_retrain,
     "backtest": _run_backtest,
     "refresh_universe": _run_refresh_universe,
+    "factor_analysis": _run_factor_analysis,
 }
 
 
@@ -164,7 +191,8 @@ def main() -> int:
         print(
             "Usage: python -m factor_pipeline "
             "<ingest_daily|compute|predict|retrain|backtest|"
-            "refresh_universe|ingest_announcements|ingest_monitor> [args]",
+            "refresh_universe|ingest_announcements|ingest_monitor|"
+            "factor_analysis> [args]",
             file=sys.stderr,
         )
         return 2

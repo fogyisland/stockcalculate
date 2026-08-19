@@ -449,19 +449,23 @@ function buildCommand(
     const json = JSON.stringify(ctx.params ?? {});
     const paramsObj = (ctx.params ?? {}) as { type?: string; pipelineCmd?: string };
     if (paramsObj.type === FACTOR_PIPELINE_TYPE) {
-      // Phase 11 factor-pipeline cron. We still pass --job-id /
-      // --params so the dispatcher can cross-reference the
-      // collectionjob row if needed, but the actual subcommand is in
-      // params.pipelineCmd. ``PYTHONPATH=scripts`` is set by the
+      // Phase 11 + Phase 7 factor-pipeline work. The actual subcommand is
+      // in params.pipelineCmd. ``PYTHONPATH=scripts`` is set by the
       // ``python -m`` resolution so ``factor_pipeline.__main__`` is
-      // importable.
-      return {
-        cmd: PYTHON_CMD,
-        args: [
-          "-m", "factor_pipeline",
-          paramsObj.pipelineCmd ?? "",
-        ],
+      // importable. Phase 7's ``factor_analysis`` subcommand accepts
+      // --date / --lookback; pass them only when present so existing
+      // Phase 11 cron rows are unaffected.
+      const fp = paramsObj as {
+        pipelineCmd?: string;
+        endDate?: string;
+        lookback?: number;
       };
+      const args: string[] = ["-m", "factor_pipeline", fp.pipelineCmd ?? ""];
+      if (fp.pipelineCmd === "factor_analysis") {
+        if (fp.endDate) args.push("--date", fp.endDate);
+        if (typeof fp.lookback === "number") args.push("--lookback", String(fp.lookback));
+      }
+      return { cmd: PYTHON_CMD, args };
     }
     return {
       cmd: PYTHON_CMD,
