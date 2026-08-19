@@ -7,7 +7,10 @@ import path from "path";
 // the result inline (e.g. /api/admin/factors/[name] reads daily IC +
 // decile + coverage and returns them as JSON).
 
-const REPO_ROOT = process.cwd();
+// Next.js dev server runs with cwd = platform/, but the Python
+// scripts and factor_pipeline package live at the repo root. Mirror
+// job-manager.ts:40 which uses the same resolution.
+const REPO_ROOT = path.resolve(process.cwd(), "..");
 const PYTHONPATH_DIR = path.join(REPO_ROOT, "scripts");
 const PYTHON_BIN = process.env.PYTHON_BIN ?? "python";
 
