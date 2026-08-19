@@ -54,47 +54,45 @@ export const GET = apiHandler<{ name: string }>(
       throw new BadRequestError("lookback must be in [20, 730]");
     }
 
-    // Run the three Python analyses sequentially (they share a parquet
-    // cache; running them in parallel doesn't help and risks DB
-    // connection contention).
-    const [dailyOut, decileOut, coverageOut] = await Promise.all([
-      runPythonAnalysis([
-        "--date", endDate,
-        "--lookback", String(lookback),
-        "--output", "-",
-      ]).catch((e) => {
-        throw new Error(`daily IC analysis failed: ${(e as Error).message}`);
-      }),
-      runPythonAnalysis([
-        "--date", endDate,
-        "--lookback", String(lookback),
-        "--output", "-",
-      ]).catch((e) => {
-        throw new Error(`decile analysis failed: ${(e as Error).message}`);
-      }),
-      runPythonAnalysis([
-        "--date", endDate,
-        "--lookback", "60",
-        "--output", "-",
-      ]).catch((e) => {
-        throw new Error(`coverage analysis failed: ${(e as Error).message}`);
-      }),
-    ]);
+    // The python-bridge spawns `python -m factor_pipeline <args>`; the
+    // entry point dispatches on sys.argv[1], so the subcommand name
+    // MUST be the first positional arg or Python exits with "unknown
+    // command: --date".
+    //
+    // run_factor_analysis already returns dailyIc + deciles + coverage
+    // in one dict, so a single call is sufficient (the brief's 3-way
+    // Promise.all would 3× the cost and exceeds the 90s timeout).
+    const stdout = await runPythonAnalysis([
+      "factor_analysis",
+      "--date", endDate,
+      "--lookback", String(lookback),
+      "--output", "-",
+    ], 600_000).catch((e) => {
+      throw new Error(`factor analysis failed: ${(e as Error).message}`);
+    });
 
-    const fullResult = JSON.parse(dailyOut.trim().split("\n").pop() ?? "{}");
-    const decileResult = JSON.parse(decileOut.trim().split("\n").pop() ?? "{}");
-    const coverageResult = JSON.parse(coverageOut.trim().split("\n").pop() ?? "{}");
+    // __main__.py prints json.dumps(result) then a final STATUS=ok line;
+    // join everything except the trailing sentinel and parse.
+    const lines = stdout.trim().split("\n");
+    const jsonLines = lines[lines.length - 1] === "STATUS=ok"
+      ? lines.slice(0, -1)
+      : lines;
+    const fullResult = JSON.parse(jsonLines.join("\n"));
 
     const icMap = fullResult.dailyIc?.[name] ?? {};
     const icSeries = Object.entries(icMap)
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([date, ic]) => ({ date, ic: ic as number | null }));
 
-    const deciles = (decileResult.deciles ?? []).filter(
-      (d: { factorName?: string }) => !d.factorName || d.factorName === name,
-    );
+    const decileRecord = fullResult.deciles?.[name] ?? {
+      deciles: [],
+      longShortCumRet: 0.0,
+      factorName: name,
+      endDate,
+      lookback,
+    };
 
-    const cov = coverageResult.coverage?.[name] ?? {
+    const cov = fullResult.coverage?.[name] ?? {
       avgPct: 0, minPct: 0, maxPct: 0, daysObserved: 0,
     };
 
@@ -103,12 +101,14 @@ export const GET = apiHandler<{ name: string }>(
       dimension: cat.dimension,
       formula: cat.formula,
       icSeries,
-      deciles: deciles.map((d: { decile: number; meanDailyRet: number; cumRet: number }) => ({
-        decile: d.decile,
-        meanDailyRet: d.meanDailyRet,
-        cumRet: d.cumRet,
-      })),
-      longShortCumRet: decileResult.longShortCumRet ?? 0,
+      deciles: (decileRecord.deciles ?? []).map(
+        (d: { decile: number; meanDailyRet: number; cumRet: number }) => ({
+          decile: d.decile,
+          meanDailyRet: d.meanDailyRet,
+          cumRet: d.cumRet,
+        }),
+      ),
+      longShortCumRet: decileRecord.longShortCumRet ?? 0,
       coverage: cov,
       endDate,
       lookback,
