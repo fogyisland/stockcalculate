@@ -49,6 +49,18 @@ const MENU_ITEMS: MenuItemDef[] = [
       { key: "/admin/factors", label: <Link href="/admin/factors">因子库</Link> },
     ],
   },
+  // Phase 7 T8 — factor analysis product menu. Children inherit the parent's `factor:config` perm.
+  {
+    key: "/admin/factors-group",
+    icon: <ExperimentOutlined />,
+    label: <Link href="/admin/factors">因子分析</Link>,
+    perm: "factor:config",
+    children: [
+      { key: "/admin/factors", label: <Link href="/admin/factors">因子目录</Link> },
+      { key: "/admin/factors/correlation", label: <Link href="/admin/factors/correlation">相关性矩阵</Link> },
+      { key: "/admin/factors/runs", label: <Link href="/admin/factors/runs">运行历史</Link> },
+    ],
+  },
 ];
 
 interface Props {
