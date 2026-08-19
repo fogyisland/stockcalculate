@@ -243,3 +243,22 @@ model DailyFactor {
   @@id([tradeDate, code, factorName])
   @@index([tradeDate])
 }
+
+// ===== Phase 7 — factor analysis product page =====
+// Stores the JSON output of run_factor_analysis(endDate, lookback) so
+// the 5 admin factor-analysis views can render without re-computing.
+// userId links the run to the submitting admin (nullable for cron).
+model FactorAnalysisRun {
+  runId       String   @id
+  endDate     String
+  lookback    Int
+  status      String
+  resultsJson String?  @db.Text
+  error       String?  @db.Text
+  userId      Int?
+  createdAt   DateTime @default(now())
+  finishedAt  DateTime?
+
+  @@index([createdAt])
+  @@index([status])
+}
