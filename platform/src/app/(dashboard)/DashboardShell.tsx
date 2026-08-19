@@ -38,6 +38,9 @@ const MENU_ITEMS: MenuItemDef[] = [
   // Phase 11 T9 — user-facing predictions page (gated by report:export, matches the API).
   { key: "/predictions", icon: <ThunderboltOutlined />, label: <Link href="/predictions">预测</Link>, perm: "report:export" },
   // Phase 11 T9 — admin sub-menu. Children inherit the parent's `report:config` perm.
+  // Note: the previous "因子库 → /admin/factors" child was removed in Phase 7 T8
+  // because T6's /admin/factors is now the unified factor analysis main page;
+  // see Phase 7 cleanup task #198 (delete dead FactorCatalogPage.tsx).
   {
     key: "/admin/predictions",
     icon: <ExperimentOutlined />,
@@ -46,15 +49,14 @@ const MENU_ITEMS: MenuItemDef[] = [
     children: [
       { key: "/admin/predictions", label: <Link href="/admin/predictions">概览</Link> },
       { key: "/admin/predictions/operations", label: <Link href="/admin/predictions/operations">触发操作</Link> },
-      { key: "/admin/factors", label: <Link href="/admin/factors">因子库</Link> },
     ],
   },
-  // Phase 7 T8 — factor analysis product menu. Children inherit the parent's `factor:config` perm.
+  // Phase 7 T8 — factor analysis product menu. Children inherit the parent's `report:config` perm.
   {
-    key: "/admin/factors-group",
+    key: "/admin/factors",
     icon: <ExperimentOutlined />,
     label: <Link href="/admin/factors">因子分析</Link>,
-    perm: "factor:config",
+    perm: "report:config",
     children: [
       { key: "/admin/factors", label: <Link href="/admin/factors">因子目录</Link> },
       { key: "/admin/factors/correlation", label: <Link href="/admin/factors/correlation">相关性矩阵</Link> },
