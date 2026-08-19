@@ -107,15 +107,15 @@ model FactorAnalysisRun {
   resultsJson String?                  // TEXT, run output JSON
   error       String?                  // stderr / traceback (truncate 4000)
   userId      Int?                     // who triggered (admin id)
-  startedAt   DateTime @default(now())
+  createdAt   DateTime @default(now()) // project convention (User/BacktestRun/Session)
   finishedAt  DateTime?
 
-  @@index([createdAt])  // rename via migration if Prisma doesn't allow on default
+  @@index([createdAt])
   @@index([status])
 }
 ```
 
-注：Prisma 默认字段名是 `startedAt`（与 schema.prisma 其他 datetime 字段一致），但列表页排序走 `startedAt desc`。如需 `createdAt` 则显式命名 `@default(now()) createdAt`。
+注：沿用项目惯例 `createdAt`（`User` / `BacktestRun` / `Session` / `UserWatchlist` 均如此）；列表页排序 `orderBy: { createdAt: "desc" }`。
 
 ### §2.2 既有表（不动）
 
@@ -287,7 +287,7 @@ export interface FactorAnalysisRunRow {
   endDate: string;
   lookback: number;
   status: string;
-  startedAt: string;
+  startedAt: string;   // alias for createdAt in API DTO; DB field is createdAt
   finishedAt: string | null;
   userId: number | null;
   error: string | null;
@@ -327,7 +327,7 @@ export interface FactorDetailResponse {
 Query: `?limit=20&page=1`（默认 20/1，clamp limit ≤ 100, page ≥ 1）
 
 逻辑：
-- `prisma.factorAnalysisRun.findMany({ orderBy: { startedAt: "desc" }, skip, take })`
+- `prisma.factorAnalysisRun.findMany({ orderBy: { createdAt: "desc" }, skip, take })`
 - `prisma.factorAnalysisRun.count()` 算 total
 - 返回 `BacktestListResponse` 同模式（但用 `FactorAnalysisListResponse`）
 
@@ -462,7 +462,7 @@ platform/src/app/(dashboard)/admin/factors/
 #### §6.2.4 `/admin/factors/runs`
 
 `FactorRunsPage.tsx`（~100 行）：
-- Ant `Table`：runId / endDate / lookback / status (Tag) / startedAt / finishedAt / error (Tooltip 截 100 字符)
+- Ant `Table`：runId / endDate / lookback / status (Tag) / createdAt (显示别名 startedAt) / finishedAt / error (Tooltip 截 100 字符)
 - row.onClick → Modal 展示 `resultsJson`（`<pre>` JSON.stringify(JSON.parse, null, 2)）
 - 默认 20 行 / 页
 
