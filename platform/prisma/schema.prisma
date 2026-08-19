@@ -158,6 +158,9 @@ model BacktestRun {
   hitRate        Float?
   winRate        Float?
   detailPath     String?
+  userId         Int?
+
+  @@index([userId])
 }
 
 model FactorCatalog {

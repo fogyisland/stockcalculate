@@ -342,8 +342,13 @@ def run_backtest(
     model_version: str,
     start_date: str,
     end_date: str,
+    user_id: int | None = None,
 ) -> str:
     """Run all 5 strategies over [start_date, end_date] for one model.
+
+    ``user_id`` (Phase 6) is the id of the user who submitted the run from
+    the /backtest product page; nullable for backwards compatibility with
+    Phase 11 T6 callers that did not track submitter.
 
     Returns the run_id (or "" if no predictions were found).
     """
@@ -469,6 +474,7 @@ def run_backtest(
             m["hit_rate_strong"],
             m["win_rate"],
             str(detail_path),
+            user_id,
         ))
         log.info(
             "strategy=%s n_trades=%d win_rate=%.3f hit_rate_strong=%.3f "
@@ -511,8 +517,9 @@ def run_backtest(
     executemany(
         """INSERT INTO backtestrun
               (runId, startDate, endDate, modelVersion,
-               totalReturn, sharpe, maxDrawdown, hitRate, winRate, detailPath)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+               totalReturn, sharpe, maxDrawdown, hitRate, winRate, detailPath,
+               userId)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
         rows_to_insert,
     )
     log.info("wrote %d backtestrun rows for run_id=%s", len(rows_to_insert), run_id)
@@ -542,10 +549,12 @@ def _cli():
     ap.add_argument("--start-date", default="20260807",
                     help="YYYYMMDD or YYYY-MM-DD")
     ap.add_argument("--end-date", default="20260807")
+    ap.add_argument("--user-id", type=int, default=None,
+                    help="submitter user.id (Phase 6)")
     args = ap.parse_args()
 
     mv = _resolve_model_version(args.model_version)
-    rid = run_backtest(mv, args.start_date, args.end_date)
+    rid = run_backtest(mv, args.start_date, args.end_date, user_id=args.user_id)
     print(f"backtest run_id: {rid}")
 
 
