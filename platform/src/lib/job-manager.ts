@@ -339,8 +339,13 @@ export class JobManager {
       // "must have artifactPath" rule for them while keeping the
       // existing semantics for stock_research / screener_result /
       // watchlist_snapshot / market_summary unchanged.
-      const paramsObj = (originalParams ?? {}) as { type?: string };
+      const paramsObj = (originalParams ?? {}) as {
+        type?: string;
+        pipelineCmd?: string;
+        runId?: string;
+      };
       const isFactorPipeline = paramsObj.type === "factor_pipeline";
+      const isFactorAnalysis = isFactorPipeline && paramsObj.pipelineCmd === "factor_analysis";
       const ok = code === 0 && (taskName !== "report" || artifactPath !== null || isFactorPipeline);
       // Build a useful error string for failed runs: prefer the last
       // stderr line over the generic "ARTIFACT_PATH not emitted" so
@@ -374,6 +379,71 @@ export class JobManager {
           artifactMime,
         },
       });
+
+      // Phase 7 T9: factor_analysis is the only factor_pipeline subcommand
+      // that emits a JSON result payload on stdout. The other 8 subcommands
+      // (ingest_daily / compute / predict / retrain / backtest /
+      // refresh_universe / ingest_announcements / ingest_monitor) only print
+      // ``STATUS=ok`` — they MUST NOT be JSON-parsed or they would break.
+      // We branch on ``pipelineCmd === "factor_analysis"`` exclusively.
+      // The JSON line is emitted BEFORE the ``STATUS=ok`` sentinel (per
+      // ``_run_factor_analysis``); we find the line whose first non-whitespace
+      // char is ``{`` and which successfully parses as a JSON object.
+      if (ok && isFactorAnalysis && paramsObj.runId) {
+        try {
+          const jsonLine = allLog
+            .split(/\r?\n/)
+            .map(l => l.replace(/^\[err\]\s*/, "").trim())
+            .reverse()
+            .find(l => l.startsWith("{"));
+          if (jsonLine) {
+            JSON.parse(jsonLine); // validate
+            await prisma.factorAnalysisRun.update({
+              where: { runId: paramsObj.runId },
+              data: {
+                status: "done",
+                resultsJson: jsonLine,
+                finishedAt,
+              },
+            });
+          } else {
+            // No JSON payload emitted — mark the row failed with a
+            // descriptive error so the operator sees why the results
+            // page is empty.
+            await prisma.factorAnalysisRun.update({
+              where: { runId: paramsObj.runId },
+              data: {
+                status: "failed",
+                error: truncateErr("factor_analysis stdout missing JSON payload"),
+                finishedAt,
+              },
+            });
+          }
+        } catch (e) {
+          // Parse / DB failure — fall back to the failed path so the
+          // row surfaces the parse error to the operator.
+          const msg = e instanceof Error ? e.message : String(e);
+          await prisma.factorAnalysisRun.update({
+            where: { runId: paramsObj.runId },
+            data: {
+              status: "failed",
+              error: truncateErr(`factor_analysis JSON parse failed: ${msg}`),
+              finishedAt,
+            },
+          });
+        }
+      } else if (!ok && isFactorAnalysis && paramsObj.runId) {
+        // factor_analysis exited non-zero — mirror the collection_job
+        // error into FactorAnalysisRun so the runs page shows the cause.
+        await prisma.factorAnalysisRun.update({
+          where: { runId: paramsObj.runId },
+          data: {
+            status: "failed",
+            error: errMsg || null,
+            finishedAt,
+          },
+        });
+      }
 
       await this.rescheduleIfCron(taskName, originalTrigger, originalCron, originalParams);
 
