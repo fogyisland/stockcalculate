@@ -159,6 +159,7 @@ model BacktestRun {
   winRate        Float?
   detailPath     String?
   userId         Int?
+  createdAt      DateTime @default(now())
 
   @@index([userId])
 }
