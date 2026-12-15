@@ -21,10 +21,18 @@ import { useRealtimeWs } from "@/lib/use-realtime-ws";
 import { RealtimeQuoteRow } from "@/components/RealtimeQuoteRow";
 import type { Quote, ServerMessage } from "@/realtime-server/types";
 
-const WS_URL = process.env.NEXT_PUBLIC_REALTIME_WS_URL ?? "ws://localhost:9002";
+const WS_PORT = 9003;
 const MAX_WATCHLIST = 200;
 const SEARCH_DEBOUNCE_MS = 250;
 const DEFAULTS_BATCH_SIZE = 5;
+
+function resolveWsUrl(): string {
+  const configured = process.env.NEXT_PUBLIC_REALTIME_WS_URL?.trim();
+  if (configured) return configured;
+  if (typeof window === "undefined") return `ws://localhost:${WS_PORT}`;
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${window.location.hostname}:${WS_PORT}`;
+}
 
 interface StockSearchHit {
   code: string;
@@ -93,7 +101,7 @@ export function RealtimePage() {
   }, []);
 
   const { send, status } = useRealtimeWs({
-    url: WS_URL,
+    url: resolveWsUrl(),
     onMessage,
     onAuthFailed: () => {
       window.location.href = "/login";

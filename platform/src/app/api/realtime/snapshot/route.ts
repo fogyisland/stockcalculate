@@ -3,7 +3,7 @@ import { requirePermission } from "@/lib/auth";
 
 export const runtime = "nodejs";
 
-const BRIDGE_URL = process.env.REALTIME_BRIDGE_URL ?? "http://localhost:9002";
+const BRIDGE_URL = process.env.REALTIME_BRIDGE_URL ?? "http://localhost:9003";
 
 export async function GET(req: NextRequest) {
   await requirePermission("realtime:read");

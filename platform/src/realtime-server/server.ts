@@ -1,5 +1,8 @@
 /**
- * Realtime WS bridge server. Runs on port 9002.
+ * Realtime WS bridge server. Runs on port 9003.
+ *
+ * 说明：9002 已被同机另一个项目（E:\ToolDevelop\Stockbouns）的 Next 应用占用，
+ * 因此默认端口改为 9003，可通过 REALTIME_PORT 覆盖。
  *
  * Responsibilities:
  *   - HTTP server with WS upgrade + /healthz probe
@@ -18,7 +21,7 @@ import { PythonBridge } from "./python-bridge";
 import { isTradingTime } from "@/lib/is-trading-time";
 import type { ClientMessage, ServerMessage } from "./types";
 
-const PORT = Number(process.env.REALTIME_PORT ?? 9002);
+const PORT = Number(process.env.REALTIME_PORT ?? 9003);
 const log = {
   info: (m: string) => console.log(`[realtime] ${m}`),
   warn: (m: string) => console.warn(`[realtime] ${m}`),
