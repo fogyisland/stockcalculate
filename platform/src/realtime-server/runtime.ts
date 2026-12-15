@@ -17,6 +17,8 @@ import { validateSessionCookie } from "./auth";
 import { SubscriptionManager } from "./subscription-manager";
 import { PythonBridge } from "./python-bridge";
 import { isTradingTime } from "../lib/is-trading-time";
+import { sanitizeRunStats } from "../lib/realtime-daemon-logic";
+import type { DaemonRunStats, DaemonRuntimeTelemetry } from "../lib/realtime-daemon-types";
 import {
   REALTIME_HEALTH_PATH,
   REALTIME_SNAPSHOT_PATH,
@@ -39,6 +41,8 @@ export interface RealtimeRuntime {
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void>;
   /** Serve bridge HTTP endpoints; returns true when the request was handled. */
   handleHttp(req: IncomingMessage, res: ServerResponse): boolean;
+  /** Live bridge state + latest daemon stats for the daemon manager. */
+  getTelemetry(): DaemonRuntimeTelemetry;
   /** Stop background loops, disconnect clients and close the Python bridge. */
   close(): Promise<void>;
 }
@@ -88,10 +92,21 @@ export function createRealtimeRuntime(prisma: PrismaClient): RealtimeRuntime {
   const bridge = new PythonBridge();
   const wss = new WebSocketServer({ noServer: true });
 
+  let latestStats: DaemonRunStats | null = null;
+  let latestStatsAt: number | null = null;
+
   bridge.onQuote((msg) => {
     if (msg.type === "update") {
       subs.setLastQuotes(msg.quotes);
       subs.forEachClientInterest(msg.quotes, send);
+    } else if (msg.type === "stats") {
+      const stats = sanitizeRunStats(msg.stats);
+      if (stats) {
+        latestStats = stats;
+        latestStatsAt = Date.now();
+      } else {
+        log.warn("ignored malformed stats message from python daemon");
+      }
     }
   });
 
@@ -203,6 +218,12 @@ export function createRealtimeRuntime(prisma: PrismaClient): RealtimeRuntime {
     return true;
   };
 
+  const getTelemetry = (): DaemonRuntimeTelemetry => ({
+    bridge: bridge.getStatus(),
+    runStats: latestStats,
+    runStatsAt: latestStatsAt,
+  });
+
   const close = async (): Promise<void> => {
     clearInterval(statusInterval);
     bridge.stop();
@@ -213,5 +234,5 @@ export function createRealtimeRuntime(prisma: PrismaClient): RealtimeRuntime {
     await closed;
   };
 
-  return { handleUpgrade, handleHttp, close };
+  return { handleUpgrade, handleHttp, getTelemetry, close };
 }

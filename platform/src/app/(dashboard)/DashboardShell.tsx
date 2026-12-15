@@ -115,6 +115,12 @@ const MENU_GROUPS: MenuGroupDef[] = [
     label: "管理配置",
     items: [
       {
+        key: "/admin/realtime",
+        icon: <ThunderboltOutlined />,
+        label: <Link href="/admin/realtime">行情守护</Link>,
+        perm: "report:config"
+      },
+      {
         key: "submenu:predictions",
         icon: <ExperimentOutlined />,
         label: <Link href="/admin/predictions">预测管理</Link>,
@@ -161,6 +167,7 @@ const PAGE_TITLES: PageTitleDef[] = [
   { prefix: "/reports", title: "报告中心" },
   { prefix: "/users", title: "用户管理" },
   { prefix: "/admin/reports", title: "报告调度" },
+  { prefix: "/admin/realtime", title: "行情守护" },
   { prefix: "/admin/predictions", title: "预测管理" },
   { prefix: "/admin/factors", title: "因子分析" },
   { prefix: "/me", title: "个人资料" }

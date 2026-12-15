@@ -39,6 +39,16 @@ async function main(): Promise<void> {
 
   const prisma = new PrismaClient();
   const runtime = createRealtimeRuntime(prisma);
+  const { RealtimeDaemonManager } = await import(
+    "./src/lib/realtime-daemon-manager"
+  );
+  const daemonManager = RealtimeDaemonManager.getInstance();
+  daemonManager.attachTelemetry(() => runtime.getTelemetry());
+  try {
+    await daemonManager.start();
+  } catch (err) {
+    console.error("[realtime-daemon] manager start failed:", describeError(err));
+  }
 
   const server = createServer((req, res) => {
     if (runtime.handleHttp(req, res)) return;
@@ -93,6 +103,7 @@ async function main(): Promise<void> {
     }, 5000);
     forceExit.unref();
     try {
+      await daemonManager.shutdown();
       await runtime.close();
       await prisma.$disconnect();
     } catch (err) {

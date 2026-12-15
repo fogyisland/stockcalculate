@@ -11,10 +11,10 @@
     "prisma:seed": "tsx prisma/seed.ts",
     "tsc": "tsc --noEmit",
     "lint": "eslint . --cache",
-    "test": "tsx --test src/lib/meihua/__tests__/divine.smoke.ts src/lib/meihua/__tests__/industry-element.smoke.ts && python ../scripts/realtime_protocol_test.py && python ../scripts/net_proxy_test.py",
+    "test": "tsx --test src/lib/meihua/__tests__/divine.smoke.ts src/lib/meihua/__tests__/industry-element.smoke.ts src/lib/__tests__/realtime-daemon.smoke.ts && python ../scripts/realtime_protocol_test.py && python ../scripts/net_proxy_test.py",
     "validate": "npm run lint && npm run tsc && npm test",
     "prebuild": "npm run validate",
-    "dev:all": "concurrently -n app,py -c blue,green \"npm run dev\" \"python ../scripts/realtime_daemon.py\""
+    "dev:all": "npm run dev"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

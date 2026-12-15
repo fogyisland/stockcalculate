@@ -6,12 +6,43 @@ and Node WS bridge (and ultimately browser clients).
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 from zoneinfo import ZoneInfo
 
 WS_HOST = "0.0.0.0"
 WS_PORT = 8765
 
 POLL_INTERVAL_SECONDS = 3.0
+MIN_POLL_INTERVAL_SECONDS = 1.0
+MAX_POLL_INTERVAL_SECONDS = 60.0
+
+DEFAULT_DAEMON_CONFIG = {
+    "pollIntervalSeconds": POLL_INTERVAL_SECONDS,
+    "tradeSessionOnly": True,
+}
+
+
+def normalize_daemon_config(raw: object) -> dict[str, Any]:
+    """Sanitize persisted daemon config coming from the web backend.
+
+    Unknown/invalid values fall back to defaults; polling interval is clamped
+    to 1-60 seconds so a bad edit cannot spin the daemon or stall it forever.
+    """
+    out = dict(DEFAULT_DAEMON_CONFIG)
+    if not isinstance(raw, dict):
+        return out
+
+    interval = raw.get("pollIntervalSeconds")
+    if isinstance(interval, bool):
+        interval = None
+    if isinstance(interval, (int, float)):
+        clamped = min(MAX_POLL_INTERVAL_SECONDS, max(MIN_POLL_INTERVAL_SECONDS, float(interval)))
+        out["pollIntervalSeconds"] = round(clamped, 2)
+
+    trade_only = raw.get("tradeSessionOnly")
+    if isinstance(trade_only, bool):
+        out["tradeSessionOnly"] = trade_only
+    return out
 
 # akshare spot DataFrame columns we read (mapped to Quote fields)
 AKSHARE_COL_MAP = {

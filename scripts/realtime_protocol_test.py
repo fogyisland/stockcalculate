@@ -1,6 +1,6 @@
-"""Quick sanity check for trading-hours logic. Run: python scripts/realtime_protocol_test.py"""
+"""Quick sanity check for trading-hours + daemon config logic. Run: python scripts/realtime_protocol_test.py"""
 from datetime import datetime
-from realtime_protocol import is_trading_time
+from realtime_protocol import is_trading_time, normalize_daemon_config
 
 cases = [
     # (datetime_naive_shanghai, expected, label)
@@ -22,3 +22,25 @@ for t, expected, label in cases:
         fails += 1
     print(f"  {'PASS' if ok else 'FAIL'}  {label}: got {actual}, expected {expected}")
 print(f"\n{len(cases) - fails}/{len(cases)} PASS")
+
+config_cases = [
+    ({}, (3.0, True), "missing config falls back to defaults"),
+    ({"pollIntervalSeconds": 0.1, "tradeSessionOnly": False}, (1.0, False), "interval clamps to minimum"),
+    ({"pollIntervalSeconds": 999}, (60.0, True), "interval clamps to maximum"),
+    ({"pollIntervalSeconds": True}, (3.0, True), "bool interval is rejected"),
+    ({"pollIntervalSeconds": "5", "tradeSessionOnly": "no"}, (3.0, True), "string values rejected"),
+    ({"pollIntervalSeconds": 7.5, "tradeSessionOnly": False}, (7.5, False), "valid values pass through"),
+]
+config_fails = 0
+for raw, (exp_interval, exp_trade_only), label in config_cases:
+    actual = normalize_daemon_config(raw)
+    ok = (
+        actual["pollIntervalSeconds"] == exp_interval
+        and actual["tradeSessionOnly"] == exp_trade_only
+    )
+    if not ok:
+        config_fails += 1
+    print(f"  {'PASS' if ok else 'FAIL'}  {label}: got {actual}")
+print(f"\n{len(config_cases) - config_fails}/{len(config_cases)} CONFIG PASS")
+if fails or config_fails:
+    raise SystemExit(1)
