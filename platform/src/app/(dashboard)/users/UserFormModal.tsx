@@ -97,7 +97,7 @@ export function UserFormModal({ open, mode, initial, onCancel, onSaved }: Props)
       onCancel={onCancel}
       onOk={onOk}
       confirmLoading={submitting}
-      destroyOnClose
+      destroyOnHidden
       okText="保存"
       cancelText="取消"
     >

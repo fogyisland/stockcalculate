@@ -268,7 +268,7 @@ export function RealtimePage() {
         open={addOpen}
         onCancel={() => setAddOpen(false)}
         footer={null}
-        destroyOnClose
+        destroyOnHidden
       >
         <Input.Search
           placeholder="输入股票代码或名称"
