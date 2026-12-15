@@ -147,6 +147,10 @@ class Collector:
         path = DAILY_DIR / f"{code}.parquet"
         existing = self.read_existing(path)
         if existing is not None and not existing.empty:
+            # 历史文件里 isST 有 int64 / string 两种 dtype（1547 vs 1731），
+            # 不统一在 concat 写盘时会被 pyarrow 拒绝，所以旧数据也要过一遍
+            # normalize。
+            existing = self.normalize(existing)
             last_date = pd.Timestamp(existing["date"].max())
             start = (last_date + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
         else:
