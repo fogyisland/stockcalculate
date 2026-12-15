@@ -1,9 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { JobManager } from "@/lib/job-manager";
-import { dataService, ProgressDir } from "@/lib/data-service";
+import { dataService, type ProgressDir, type ProgressInfo } from "@/lib/data-service";
 import { requirePermission } from "@/lib/auth";
+import { TtlCache } from "@/lib/ttl-cache";
 
 export const runtime = "nodejs";
+
+const PROGRESS_TTL_MS = 2_000;
+const progressCache = new TtlCache<ProgressInfo>(8);
 
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   await requirePermission("job:run");
@@ -15,6 +19,10 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     job.taskName === "minute" ? "minute_5m" :
     job.taskName === "adjust_factors" ? "daily" :  // adjust uses stock_list dir? No — there's no _progress for adjust_factors; pass "daily" so the reader at least sees total
     "daily";
-  const progress = await dataService.getProgress(dir);
+  // JobsPage polls progress every 3s for each running job; short TTL avoids
+  // re-scanning the same _progress.parquet repeatedly.
+  const progress = await progressCache.get(dir, PROGRESS_TTL_MS, () =>
+    dataService.getProgress(dir),
+  );
   return NextResponse.json(progress);
 }

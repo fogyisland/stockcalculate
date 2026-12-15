@@ -10,7 +10,24 @@ import type { ReportType } from "@/types/reports";
 
 export const runtime = "nodejs";
 
-type ReportJobRow = Prisma.CollectionJobGetPayload<object>;
+const REPORT_JOB_SELECT = {
+  id: true,
+  taskName: true,
+  status: true,
+  trigger: true,
+  cron: true,
+  params: true,
+  artifactPath: true,
+  artifactSize: true,
+  artifactMime: true,
+  error: true,
+  scheduledAt: true,
+  startedAt: true,
+  finishedAt: true,
+  createdAt: true,
+} satisfies Prisma.CollectionJobSelect;
+
+type ReportJobRow = Prisma.CollectionJobGetPayload<{ select: typeof REPORT_JOB_SELECT }>;
 
 function readParamsType(params: unknown): ReportType | null {
   if (!params || typeof params !== "object" || Array.isArray(params)) return null;
@@ -43,6 +60,7 @@ export const GET = apiHandler(async (req: NextRequest) => {
   const all = await prisma.collectionJob.findMany({
     where: { taskName: "report" },
     orderBy: { id: "desc" },
+    select: REPORT_JOB_SELECT,
   });
   const adminVisible = all.filter(j => isAdminReportType(j.params));
   const filtered = type ? adminVisible.filter(j => readParamsType(j.params) === type) : adminVisible;

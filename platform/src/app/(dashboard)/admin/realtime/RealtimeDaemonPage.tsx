@@ -18,6 +18,7 @@ import {
   ReloadOutlined,
   SyncOutlined,
 } from "@ant-design/icons";
+import Link from "next/link";
 import {
   DEFAULT_REALTIME_DAEMON_CONFIG,
   type DaemonAction,
@@ -119,6 +120,7 @@ export function RealtimeDaemonPage() {
   const [saving, setSaving] = useState(false);
   const [actionLoading, setActionLoading] = useState<DaemonAction | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
 
   const mountedRef = useRef(true);
   const fetchingRef = useRef(false);
@@ -137,6 +139,7 @@ export function RealtimeDaemonPage() {
       }
       if (!mountedRef.current) return;
       setStatus(payload.status);
+      setLastUpdatedAt(Date.now());
       setError(null);
     } catch (err) {
       console.error("load realtime daemon status failed:", err);
@@ -152,12 +155,15 @@ export function RealtimeDaemonPage() {
   useEffect(() => {
     mountedRef.current = true;
     void load(false);
-    const timer = setInterval(() => {
-      void load(true);
-    }, 3000);
+    const tick = () => {
+      if (document.visibilityState === "visible") void load(true);
+    };
+    const timer = setInterval(tick, 3000);
+    document.addEventListener("visibilitychange", tick);
     return () => {
       mountedRef.current = false;
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
     };
   }, [load]);
 
@@ -242,6 +248,12 @@ export function RealtimeDaemonPage() {
           </p>
         </div>
         <div className="page-head-actions">
+          <span className="live-hint" title="页面可见时每 3 秒自动刷新">
+            <i className="live-dot" />
+            {lastUpdatedAt
+              ? `更新于 ${new Date(lastUpdatedAt).toLocaleTimeString("zh-CN", { hour12: false })}`
+              : "自动刷新中"}
+          </span>
           {status ? (
             <span className={`status-pill ${healthMeta.pillClass}`} role="status">
               <i />
@@ -434,7 +446,13 @@ export function RealtimeDaemonPage() {
                   label="代理地址"
                   name="proxyUrl"
                   rules={[{ max: 300, message: "代理地址长度不能超过 300" }]}
-                  extra="留空继承服务端环境变量；填写后以 STOCK_PROXY_URL 注入守护进程，修改代理地址会自动重启进程。"
+                  extra={
+                    <>
+                      留空继承{" "}
+                      <Link href="/admin/network">网络代理</Link>{" "}
+                      中的全局外部代理或服务端环境变量；填写后以 STOCK_PROXY_URL 注入守护进程并优先生效，修改代理地址会自动重启进程。
+                    </>
+                  }
                 >
                   <Input placeholder="例如 http://127.0.0.1:10808" allowClear />
                 </Form.Item>
@@ -475,6 +493,16 @@ export function RealtimeDaemonPage() {
                 <SpecRow label="桥接连接">
                   {status.bridge.connected ? "已连接" : "未连接"}
                   <span className="muted"> · {status.bridge.url}</span>
+                </SpecRow>
+                <SpecRow label="出网代理">
+                  {status.config.proxyUrl ? (
+                    <>
+                      <code>{status.config.proxyUrl}</code>
+                      <span className="muted">（守护进程独立覆盖）</span>
+                    </>
+                  ) : (
+                    <span className="muted">继承全局外部代理 / 服务端环境</span>
+                  )}
                 </SpecRow>
                 <SpecRow label="交易时段">
                   {status.trading ? "交易时段" : "非交易时段"}

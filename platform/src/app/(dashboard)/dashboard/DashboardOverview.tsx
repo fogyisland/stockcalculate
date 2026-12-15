@@ -329,10 +329,15 @@ export function DashboardOverview() {
 
   useEffect(() => {
     void refresh();
-    const timer = setInterval(() => {
-      void refresh();
-    }, 30_000);
-    return () => clearInterval(timer);
+    const tick = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    const timer = setInterval(tick, 30_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
   }, [refresh]);
 
   if (loading || !stats) {

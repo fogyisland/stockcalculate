@@ -1,5 +1,6 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { dataService } from "@/lib/data-service";
+import { TtlCache } from "@/lib/ttl-cache";
 
 export const runtime = "nodejs";
 
@@ -9,18 +10,30 @@ interface SearchHit {
   market: string;
 }
 
-export async function GET(req: NextRequest) {
-  const q = (req.nextUrl.searchParams.get("q") ?? "").trim();
+const SEARCH_TTL_MS = 30_000;
+const searchCache = new TtlCache<SearchHit[]>(200);
+
+export async function GET(req: Request) {
+  const url = new URL(req.url);
+  const q = (url.searchParams.get("q") ?? "").trim();
   if (q.length === 0) {
     return NextResponse.json({ items: [] });
   }
-  // dataService.listStocks already filters by `q` against code + name LIKE.
-  // We cap to 20 hits for the Modal's responsiveness.
-  const { items } = await dataService.listStocks({ q, page: 1, pageSize: 20 });
-  const out: SearchHit[] = items.map((it) => ({
-    code: it.code,
-    name: it.name,
-    market: it.market,
-  }));
-  return NextResponse.json({ items: out });
+  try {
+    const key = q.toLowerCase();
+    const items = await searchCache.get(key, SEARCH_TTL_MS, async () => {
+      // dataService.listStocks already filters by `q` against code + name LIKE.
+      // We cap to 20 hits for the Modal's responsiveness.
+      const { items: rows } = await dataService.listStocks({ q, page: 1, pageSize: 20 });
+      return rows.map((it) => ({
+        code: it.code,
+        name: it.name,
+        market: it.market,
+      }));
+    });
+    return NextResponse.json({ items });
+  } catch (err) {
+    console.error("[stocks/search] query failed:", err);
+    return NextResponse.json({ error: "search failed" }, { status: 500 });
+  }
 }

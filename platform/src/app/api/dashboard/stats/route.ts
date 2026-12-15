@@ -5,8 +5,12 @@ import { requirePermission } from "@/lib/auth";
 import { dataService } from "@/lib/data-service";
 import { JobManager, JobRecord } from "@/lib/job-manager";
 import { prisma } from "@/lib/prisma";
+import { TtlCache } from "@/lib/ttl-cache";
 
 export const runtime = "nodejs";
+
+const STATS_TTL_MS = 10_000;
+const statsCache = new TtlCache<DashboardStats>(4);
 
 type DuckDbReader = {
   getRowObjects: () => Record<string, unknown>[];
@@ -85,58 +89,62 @@ async function getMarketBreakdown(conn: DuckDbConnection): Promise<MarketBreakdo
   }
 }
 
+async function loadDashboardStats(): Promise<DashboardStats> {
+  const { total: totalStocks } = await dataService.listStocks({ page: 1, pageSize: 1 });
+  const dailyProgress = await dataService.getProgress("daily");
+  const withAdjust = await countAdjustFactors();
+
+  await dataService.init();
+  // Access the internal singleton connection. `dataService` keeps a single
+  // conn open; we share it here to avoid spawning one per request.
+  const conn = (dataService as unknown as { state: { conn: DuckDbConnection } }).state.conn;
+
+  const dataDir = path.resolve(process.cwd(), "..", "data").replace(/\\/g, "/");
+  // `[0-9]*.parquet` 跳过 `_progress.parquet`（字段不同）；
+  // 日线日期列是 `date`，分钟线目录里同时混放 5 分钟（`day`）与 10 分钟文件，
+  // 所以分别指定列名与精确的文件模式。
+  const lastDailyDate = await queryMaxDay(
+    conn,
+    `${dataDir}/daily/[0-9]*.parquet`,
+    "date"
+  );
+  const lastMinuteDate = await queryMaxDay(
+    conn,
+    `${dataDir}/minute_5m/*_5m.parquet`,
+    "day"
+  );
+
+  const byMarket = await getMarketBreakdown(conn);
+
+  const recentJobs = await JobManager.getInstance().listJobs({ limit: 5 });
+  const runningJobs = await prisma.collectionJob.count({
+    where: { status: { in: ["pending", "running"] } }
+  });
+
+  const [doneCount, failedCount] = await Promise.all([
+    prisma.collectionJob.count({ where: { status: "done" } }),
+    prisma.collectionJob.count({ where: { status: "failed" } })
+  ]);
+
+  return {
+    totalStocks,
+    withDaily: dailyProgress.total,
+    withAdjust,
+    lastDailyDate,
+    lastMinuteDate,
+    byMarket,
+    recentJobs,
+    runningJobs,
+    jobTotals: { done: doneCount, failed: failedCount }
+  };
+}
+
 export async function GET() {
   try {
     await requirePermission("data:read");
-
-    const { total: totalStocks } = await dataService.listStocks({ page: 1, pageSize: 1 });
-    const dailyProgress = await dataService.getProgress("daily");
-    const withAdjust = await countAdjustFactors();
-
-    await dataService.init();
-    // Access the internal singleton connection. `dataService` keeps a single
-    // conn open; we share it here to avoid spawning one per request.
-    const conn = (dataService as unknown as { state: { conn: DuckDbConnection } }).state.conn;
-
-    const dataDir = path.resolve(process.cwd(), "..", "data").replace(/\\/g, "/");
-    // `[0-9]*.parquet` 跳过 `_progress.parquet`（字段不同）；
-    // 日线日期列是 `date`，分钟线目录里同时混放 5 分钟（`day`）与 10 分钟文件，
-    // 所以分别指定列名与精确的文件模式。
-    const lastDailyDate = await queryMaxDay(
-      conn,
-      `${dataDir}/daily/[0-9]*.parquet`,
-      "date"
-    );
-    const lastMinuteDate = await queryMaxDay(
-      conn,
-      `${dataDir}/minute_5m/*_5m.parquet`,
-      "day"
-    );
-
-    const byMarket = await getMarketBreakdown(conn);
-
-    const recentJobs = await JobManager.getInstance().listJobs({ limit: 5 });
-    const runningJobs = await prisma.collectionJob.count({
-      where: { status: { in: ["pending", "running"] } }
-    });
-
-    const [doneCount, failedCount] = await Promise.all([
-      prisma.collectionJob.count({ where: { status: "done" } }),
-      prisma.collectionJob.count({ where: { status: "failed" } })
-    ]);
-
-    const stats: DashboardStats = {
-      totalStocks,
-      withDaily: dailyProgress.total,
-      withAdjust,
-      lastDailyDate,
-      lastMinuteDate,
-      byMarket,
-      recentJobs,
-      runningJobs,
-      jobTotals: { done: doneCount, failed: failedCount }
-    };
-
+    // Dashboard polls every 30s per client; a short shared TTL + in-flight
+    // dedupe avoids repeating expensive DuckDB parquet scans for each viewer.
+    const stats = await statsCache.get("stats", STATS_TTL_MS, loadDashboardStats);
     return NextResponse.json(stats);
   } catch (err) {
     const message = err instanceof Error ? err.message : "internal error";

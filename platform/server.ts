@@ -4,11 +4,12 @@
  *   - ws://<host>:9001/realtime/ws               (WebSocket)
  *   - http://<host>:9001/realtime/bridge/snapshot (internal bridge snapshot)
  *   - http://<host>:9001/realtime/bridge/healthz  (health probe)
+ *   - http://<host>:9001/healthz                  (process liveness probe)
  *
  * 说明：9002 被同机其他项目（E:\ToolDevelop\Stockbouns）的 Next 应用占用，
  * 因此不再单独开实时端口，所有页面与服务统一走 PORT（默认 9001）。
  */
-import { createServer } from "http";
+import { createServer, type IncomingMessage, type ServerResponse } from "http";
 import { parse } from "url";
 
 const isProd =
@@ -21,6 +22,43 @@ const hostname = process.env.HOST ?? "0.0.0.0";
 
 function describeError(err: unknown): string {
   return err instanceof Error ? err.stack ?? err.message : String(err);
+}
+
+function intFromEnv(name: string, fallback: number, min: number, max: number): number {
+  const raw = process.env[name]?.trim();
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(parsed)));
+}
+
+/**
+ * Lightweight liveness endpoint served before Next.js so cloud load balancers
+ * don't pay for the React/route pipeline (and don't hit auth).
+ */
+function handleLiveness(
+  req: IncomingMessage,
+  res: ServerResponse,
+): boolean {
+  const pathname = (req.url ?? "/").split("?")[0];
+  if (pathname !== "/healthz") return false;
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    res.writeHead(405, { Allow: "GET, HEAD", "Content-Type": "text/plain" });
+    res.end("method not allowed");
+    return true;
+  }
+  const body = JSON.stringify({
+    status: "ok",
+    uptimeSeconds: Math.floor(process.uptime()),
+    timestamp: new Date().toISOString(),
+  });
+  res.writeHead(200, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "Content-Length": Buffer.byteLength(body),
+  });
+  res.end(req.method === "HEAD" ? undefined : body);
+  return true;
 }
 
 async function main(): Promise<void> {
@@ -51,6 +89,7 @@ async function main(): Promise<void> {
   }
 
   const server = createServer((req, res) => {
+    if (handleLiveness(req, res)) return;
     if (runtime.handleHttp(req, res)) return;
     const parsedUrl = parse(req.url ?? "/", true);
     handle(req, res, parsedUrl).catch((err) => {
@@ -63,6 +102,18 @@ async function main(): Promise<void> {
       }
     });
   });
+
+  // Keep-alive tuning for reverse proxies / cloud load balancers. The server
+  // keep-alive is kept slightly higher than typical proxy idle timeouts so the
+  // proxy reuses sockets instead of racing a FIN from Node.
+  const keepAliveTimeout = intFromEnv(
+    "HTTP_KEEP_ALIVE_TIMEOUT_MS",
+    65_000,
+    1_000,
+    300_000,
+  );
+  server.keepAliveTimeout = keepAliveTimeout;
+  server.headersTimeout = keepAliveTimeout + 5_000;
 
   server.on("upgrade", (req, socket, head) => {
     if (isRealtimeWsPath(req.url)) {
@@ -92,6 +143,10 @@ async function main(): Promise<void> {
     );
   });
 
+  process.on("unhandledRejection", (reason) => {
+    console.error("[server] unhandled rejection:", describeError(reason));
+  });
+
   let isShuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {
     if (isShuttingDown) return;
@@ -110,6 +165,7 @@ async function main(): Promise<void> {
       console.error("[server] shutdown cleanup failed:", describeError(err));
     }
     server.close(() => process.exit(0));
+    server.closeIdleConnections();
   };
 
   process.on("SIGINT", () => {

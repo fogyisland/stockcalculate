@@ -14,7 +14,8 @@ import {
   ExperimentOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
-  DashboardOutlined
+  DashboardOutlined,
+  GlobalOutlined
 } from "@ant-design/icons";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -121,6 +122,12 @@ const MENU_GROUPS: MenuGroupDef[] = [
         perm: "report:config"
       },
       {
+        key: "/admin/network",
+        icon: <GlobalOutlined />,
+        label: <Link href="/admin/network">网络代理</Link>,
+        perm: "report:config"
+      },
+      {
         key: "submenu:predictions",
         icon: <ExperimentOutlined />,
         label: <Link href="/admin/predictions">预测管理</Link>,
@@ -168,6 +175,7 @@ const PAGE_TITLES: PageTitleDef[] = [
   { prefix: "/users", title: "用户管理" },
   { prefix: "/admin/reports", title: "报告调度" },
   { prefix: "/admin/realtime", title: "行情守护" },
+  { prefix: "/admin/network", title: "网络代理" },
   { prefix: "/admin/predictions", title: "预测管理" },
   { prefix: "/admin/factors", title: "因子分析" },
   { prefix: "/me", title: "个人资料" }
@@ -249,6 +257,15 @@ export function DashboardShell({ username, displayName, permissions, children }:
   const [collapsed, setCollapsed] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
   const [openKeys, setOpenKeys] = useState<string[]>(() => resolveOpenKeys(pathname));
+
+  useEffect(() => {
+    // AntD's Sider breakpoint callback can fire after first paint; detect the
+    // narrow viewport on mount so mobile starts with the drawer closed.
+    if (window.matchMedia("(max-width: 991px)").matches) {
+      setIsMobile(true);
+      setCollapsed(true);
+    }
+  }, []);
 
   useEffect(() => {
     const activeParents = resolveOpenKeys(pathname);

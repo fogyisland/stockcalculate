@@ -1701,6 +1701,12 @@ a {
   word-break: break-all;
 }
 
+.proxy-test-output {
+  margin-top: 10px;
+  max-height: 240px;
+  font-size: 11.5px;
+}
+
 /* Data list */
 .clickable-table .ant-table-tbody > tr.ant-table-row {
   cursor: pointer;

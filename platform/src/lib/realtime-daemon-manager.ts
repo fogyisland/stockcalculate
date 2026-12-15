@@ -15,6 +15,11 @@ import { spawn, type ChildProcess } from "child_process";
 import path from "path";
 import { promises as fs } from "fs";
 import { isTradingTime } from "./is-trading-time";
+import { resolveEffectiveProxyUrl } from "./network-settings-logic";
+import {
+  applyProxyEnv,
+  getNetworkSettingsSync,
+} from "./network-settings-store";
 import {
   emptyLifetimeStats,
   evaluateDaemonHealth,
@@ -102,6 +107,7 @@ export class RealtimeDaemonManager {
   private proc: ChildProcess | null = null;
   private procGeneration = 0;
   private procStartedAt: number | null = null;
+  private spawnedProxyUrl = "";
   private state: DaemonProcessState = "stopped";
   private stopIntents = new Map<number, StopIntent>();
 
@@ -197,7 +203,10 @@ export class RealtimeDaemonManager {
       }
 
       const wasDisabled = !previous.enabled;
-      const proxyChanged = previous.proxyUrl !== next.proxyUrl;
+      const globalProxyUrl = getNetworkSettingsSync().proxyUrl;
+      const proxyChanged =
+        resolveEffectiveProxyUrl(previous.proxyUrl, globalProxyUrl) !==
+        resolveEffectiveProxyUrl(next.proxyUrl, globalProxyUrl);
       this.consecutiveCrashes = 0;
       this.lastHealthRestartAt = 0;
 
@@ -269,6 +278,23 @@ export class RealtimeDaemonManager {
       this.spawnProcess("action:restart");
     });
     return this.getStatus();
+  }
+
+  /**
+   * Restart the running daemon when the platform-wide external proxy changed
+   * and the daemon is inheriting it (i.e. has no per-daemon override).
+   */
+  async syncGlobalNetworkProxy(): Promise<{ restarted: boolean }> {
+    await this.ensureReady();
+    return this.runExclusive(async () => {
+      if (!this.proc || !this.config.enabled) return { restarted: false };
+      const globalProxyUrl = getNetworkSettingsSync().proxyUrl;
+      const effective = resolveEffectiveProxyUrl(this.config.proxyUrl, globalProxyUrl);
+      if (effective === this.spawnedProxyUrl) return { restarted: false };
+      await this.stopProcess("restart");
+      this.spawnProcess("config:global-proxy");
+      return { restarted: true };
+    });
   }
 
   async shutdown(): Promise<void> {
@@ -442,20 +468,26 @@ export class RealtimeDaemonManager {
     }
   }
 
-  private resolveChildEnv(): NodeJS.ProcessEnv {
-    const env: NodeJS.ProcessEnv = {
+  private resolveChildRuntime(): {
+    env: NodeJS.ProcessEnv;
+    effectiveProxyUrl: string;
+  } {
+    const globalProxyUrl = getNetworkSettingsSync().proxyUrl;
+    const effectiveProxyUrl = resolveEffectiveProxyUrl(
+      this.config.proxyUrl,
+      globalProxyUrl,
+    );
+    const baseEnv: NodeJS.ProcessEnv = {
       ...process.env,
       PYTHONUNBUFFERED: "1",
       PYTHONIOENCODING: "utf-8",
       PYTHONPATH: path.join(this.repoRoot, "scripts"),
       REALTIME_DAEMON_CONFIG: this.configPath,
     };
-    const proxyUrl = this.config.proxyUrl.trim();
-    if (proxyUrl.length > 0) {
-      env.STOCK_PROXY_URL = proxyUrl;
-      delete env.STOCK_PROXY_DISABLE;
-    }
-    return env;
+    return {
+      env: applyProxyEnv(baseEnv, effectiveProxyUrl),
+      effectiveProxyUrl,
+    };
   }
 
   private spawnProcess(reason: string): void {
@@ -477,12 +509,16 @@ export class RealtimeDaemonManager {
     this.lastRunStatsAt = null;
 
     this.pushManagerLog(`启动守护进程 (${reason}): ${this.pythonBin} ${this.scriptPath}`);
+    const childRuntime = this.resolveChildRuntime();
+    if (childRuntime.effectiveProxyUrl.length > 0) {
+      this.pushLog(`[manager] 出网代理: ${childRuntime.effectiveProxyUrl}`);
+    }
 
     let child: ChildProcess;
     try {
       child = spawn(this.pythonBin, [this.scriptPath], {
         cwd: this.repoRoot,
-        env: this.resolveChildEnv(),
+        env: childRuntime.env,
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
       });
@@ -497,6 +533,7 @@ export class RealtimeDaemonManager {
     }
 
     this.proc = child;
+    this.spawnedProxyUrl = childRuntime.effectiveProxyUrl;
     child.stdout?.on("data", (chunk: Buffer | string) => this.appendOutput(chunk, false));
     child.stderr?.on("data", (chunk: Buffer | string) => this.appendOutput(chunk, true));
 

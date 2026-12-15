@@ -3,6 +3,7 @@ import { spawn } from "child_process";
 import path from "path";
 import { DuckDBInstance } from "@duckdb/node-api";
 import type { DuckDBConnection } from "@duckdb/node-api";
+import { resolvePythonBin, withNetworkProxyEnv } from "./network-settings-store";
 
 type SqlParam = string | number | boolean | bigint | null;
 
@@ -12,6 +13,7 @@ type GlobalWithDataService = typeof globalThis & {
   __dataServiceState?: DataServiceInternal;
 };
 
+const REPO_ROOT = path.resolve(process.cwd(), "..");
 const DATA_DIR = path.resolve(process.cwd(), "..", "data");
 const STOCK_LIST_PATH = path.join(DATA_DIR, "stock_list.parquet");
 const DAILY_DIR = path.join(DATA_DIR, "daily");
@@ -775,11 +777,14 @@ export class DataService {
       }));
     }
 
-    // Not cached — fetch via the Python helper.
+    // Not cached — fetch via the Python helper (with the current external proxy).
+    const env = await withNetworkProxyEnv({ ...process.env });
     const exitCode = await new Promise<number>((resolve) => {
-      const proc = spawn("python", ["scripts/fetch_adjust_factors.py", code], {
-        cwd: path.resolve(process.cwd(), "..")
-      });
+      const proc = spawn(
+        resolvePythonBin(),
+        ["scripts/fetch_adjust_factors.py", code],
+        { cwd: REPO_ROOT, env, windowsHide: true },
+      );
       let stderr = "";
       proc.stderr.on("data", d => { stderr += d.toString(); });
       proc.on("error", err => {

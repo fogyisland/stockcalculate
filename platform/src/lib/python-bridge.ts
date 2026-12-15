@@ -1,5 +1,6 @@
 import { spawn } from "child_process";
 import path from "path";
+import { resolvePythonBin, withNetworkProxyEnv } from "./network-settings-store";
 
 // Phase 7 — thin wrapper around the Python factor_pipeline entry point.
 // Mirrors the spawn pattern from job-manager.ts but is used for
@@ -9,29 +10,43 @@ import path from "path";
 
 // Next.js dev server runs with cwd = platform/, but the Python
 // scripts and factor_pipeline package live at the repo root. Mirror
-// job-manager.ts:40 which uses the same resolution.
+// job-manager.ts which uses the same resolution.
 const REPO_ROOT = path.resolve(process.cwd(), "..");
 const PYTHONPATH_DIR = path.join(REPO_ROOT, "scripts");
-const PYTHON_BIN = process.env.PYTHON_BIN ?? "python";
 
 export async function runPythonAnalysis(
   args: string[],
   timeoutMs = 90000,
 ): Promise<string> {
+  // Apply the current platform-wide external proxy per invocation so admin
+  // changes take effect without a server restart.
+  const env = await withNetworkProxyEnv({
+    ...process.env,
+    PYTHONPATH: PYTHONPATH_DIR,
+  });
+
   return new Promise<string>((resolve, reject) => {
-    const proc = spawn(
-      PYTHON_BIN,
-      ["-m", "factor_pipeline", ...args],
-      {
-        cwd: REPO_ROOT,
-        env: { ...process.env, PYTHONPATH: PYTHONPATH_DIR },
-      },
-    );
+    const proc = spawn(resolvePythonBin(), ["-m", "factor_pipeline", ...args], {
+      cwd: REPO_ROOT,
+      env,
+      windowsHide: true,
+    });
     let stdout = "";
     let stderr = "";
+    let settled = false;
+    const finish = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
     const timer = setTimeout(() => {
-      proc.kill("SIGKILL");
-      reject(new Error(`Python analysis timeout after ${timeoutMs}ms`));
+      try {
+        proc.kill("SIGKILL");
+      } catch (err) {
+        console.error("[python-bridge] 终止超时分析进程失败:", err);
+      }
+      finish(() => reject(new Error(`Python analysis timeout after ${timeoutMs}ms`)));
     }, timeoutMs);
 
     proc.stdout.on("data", (chunk: Buffer) => {
@@ -41,20 +56,20 @@ export async function runPythonAnalysis(
       stderr += chunk.toString("utf-8");
     });
     proc.on("close", (code) => {
-      clearTimeout(timer);
-      if (code === 0) {
-        resolve(stdout);
-      } else {
-        reject(
-          new Error(
-            `Python exit ${code}: ${stderr.slice(-500) || stdout.slice(-500)}`,
-          ),
-        );
-      }
+      finish(() => {
+        if (code === 0) {
+          resolve(stdout);
+        } else {
+          reject(
+            new Error(
+              `Python exit ${code}: ${stderr.slice(-500) || stdout.slice(-500)}`,
+            ),
+          );
+        }
+      });
     });
     proc.on("error", (err) => {
-      clearTimeout(timer);
-      reject(err);
+      finish(() => reject(err));
     });
   });
 }

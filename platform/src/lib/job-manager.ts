@@ -7,6 +7,7 @@ import { promises as fs } from "fs";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { CronExpressionParser } from "cron-parser";
+import { resolvePythonBin, withNetworkProxyEnv } from "./network-settings-store";
 // cron-parser v5 is CommonJS: the module's default export is the whole
 // namespace object, so `cronParser.parse(...)` is undefined. The static
 // `parse` lives on the `CronExpressionParser` class — use the named import.
@@ -39,7 +40,6 @@ export interface JobRecord {
 }
 
 const REPO_ROOT = path.resolve(process.cwd(), "..");
-const PYTHON_CMD = "python";
 const LOG_TAIL_MAX = 200;
 const STALE_MINUTES = 30;
 // ``error`` is VARCHAR(191) on MySQL (Prisma default for String? — see
@@ -143,8 +143,9 @@ export class JobManager {
       },
       orderBy: { id: "desc" },
       take: filter?.limit ?? 50,
+      select: JOB_SUMMARY_SELECT,
     });
-    return jobs.map(toRecord);
+    return jobs.map((row) => toSummaryRecord(row));
   }
 
   async getJob(id: number): Promise<JobRecord | null> {
@@ -286,8 +287,13 @@ export class JobManager {
     // Other scripts (generate_report.py, batch_fetch_adjust_factors.py,
     // download_*.py) live at the top of REPO_ROOT and are resolved by
     // absolute path, so the extra PYTHONPATH entry is harmless.
-    const env = { ...process.env, PYTHONPATH: path.join(REPO_ROOT, "scripts") };
-    const proc = spawn(cmd, args, { cwd: REPO_ROOT, env });
+    // Re-read the platform-wide proxy per spawn so admin changes apply to the
+    // next job without restarting the Node server.
+    const env = await withNetworkProxyEnv({
+      ...process.env,
+      PYTHONPATH: path.join(REPO_ROOT, "scripts"),
+    });
+    const proc = spawn(cmd, args, { cwd: REPO_ROOT, env, windowsHide: true });
     this.state.currentProc = proc;
 
     const buf = this.state.logBuffers.get(jobId) ?? [];
@@ -497,6 +503,52 @@ function toRecord(row: Prisma.CollectionJobGetPayload<object>): JobRecord {
   };
 }
 
+/** Summary fields for list views: excludes the heavy `logTail` TEXT column. */
+const JOB_SUMMARY_SELECT = {
+  id: true,
+  taskName: true,
+  status: true,
+  trigger: true,
+  cron: true,
+  scheduledAt: true,
+  startedAt: true,
+  finishedAt: true,
+  total: true,
+  done: true,
+  failed: true,
+  error: true,
+  createdAt: true,
+  params: true,
+  artifactPath: true,
+  artifactSize: true,
+  artifactMime: true,
+} satisfies Prisma.CollectionJobSelect;
+
+function toSummaryRecord(
+  row: Prisma.CollectionJobGetPayload<{ select: typeof JOB_SUMMARY_SELECT }>,
+): JobRecord {
+  return {
+    id: row.id,
+    taskName: row.taskName as TaskName,
+    status: row.status as JobStatus,
+    trigger: row.trigger as TriggerKind,
+    cron: row.cron,
+    scheduledAt: row.scheduledAt,
+    startedAt: row.startedAt,
+    finishedAt: row.finishedAt,
+    total: row.total,
+    done: row.done,
+    failed: row.failed,
+    error: row.error,
+    logTail: "",
+    createdAt: row.createdAt,
+    params: row.params,
+    artifactPath: row.artifactPath,
+    artifactSize: row.artifactSize,
+    artifactMime: row.artifactMime,
+  };
+}
+
 function logDirFor(taskName: TaskName): string {
   if (taskName === "stock_list") return "";
   if (taskName === "daily") return "daily";
@@ -540,10 +592,10 @@ function buildCommand(
         if (fp.endDate) args.push("--date", fp.endDate);
         if (typeof fp.lookback === "number") args.push("--lookback", String(fp.lookback));
       }
-      return { cmd: PYTHON_CMD, args };
+      return { cmd: resolvePythonBin(), args };
     }
     return {
-      cmd: PYTHON_CMD,
+      cmd: resolvePythonBin(),
       args: [
         path.join(REPO_ROOT, "scripts", "generate_report.py"),
         "--job-id", String(ctx.jobId),
@@ -555,12 +607,12 @@ function buildCommand(
     // Batch driver: no args = process every stock that has a daily parquet.
     // The single-stock scripts/fetch_adjust_factors.py requires --code and
     // cannot be invoked from here.
-    return { cmd: PYTHON_CMD, args: ["scripts/batch_fetch_adjust_factors.py"] };
+    return { cmd: resolvePythonBin(), args: ["scripts/batch_fetch_adjust_factors.py"] };
   }
   const scriptMap: Record<Exclude<TaskName, "adjust_factors" | "report">, string> = {
     stock_list: "download_stock_list.py",
     daily: "download_daily.py",
     minute: "download_minute.py",
   };
-  return { cmd: PYTHON_CMD, args: [scriptMap[taskName]] };
+  return { cmd: resolvePythonBin(), args: [scriptMap[taskName]] };
 }

@@ -1,6 +1,10 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  // Cloud/server hardening + payload trimming.
+  poweredByHeader: false,
+  compress: true,
+  productionBrowserSourceMaps: false,
   transpilePackages: ["antd", "@ant-design/icons", "rc-util", "rc-pagination", "rc-picker"],
   // DuckDB ships a native .node binary. Webpack must not try to bundle it;
   // telling Next to externalize it makes the server require it at runtime.
@@ -24,6 +28,17 @@ const nextConfig = {
   },
   experimental: {
     optimizePackageImports: ["antd", "@ant-design/icons"]
-  }
+  },
+  async headers() {
+    return [
+      {
+        source: "/:path*",
+        headers: [
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+        ],
+      },
+    ];
+  },
 };
 export default nextConfig;
