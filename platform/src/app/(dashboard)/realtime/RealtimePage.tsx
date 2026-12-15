@@ -1,16 +1,22 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
+  App,
   Button,
-  Card,
+  Empty,
   Input,
   Modal,
+  Select,
   Space,
+  Spin,
   Tag,
-  Typography,
-  message,
 } from "antd";
+import {
+  PlusOutlined,
+  SearchOutlined,
+  ThunderboltOutlined,
+} from "@ant-design/icons";
 import { useRealtimeWs } from "@/lib/use-realtime-ws";
 import { RealtimeQuoteRow } from "@/components/RealtimeQuoteRow";
 import type { Quote, ServerMessage } from "@/realtime-server/types";
@@ -18,6 +24,7 @@ import type { Quote, ServerMessage } from "@/realtime-server/types";
 const WS_URL = process.env.NEXT_PUBLIC_REALTIME_WS_URL ?? "ws://localhost:9002";
 const MAX_WATCHLIST = 200;
 const SEARCH_DEBOUNCE_MS = 250;
+const DEFAULTS_BATCH_SIZE = 5;
 
 interface StockSearchHit {
   code: string;
@@ -25,7 +32,37 @@ interface StockSearchHit {
   market: string;
 }
 
+type SortMode = "default" | "changeDesc" | "changeAsc";
+
+const SORT_OPTIONS: { value: SortMode; label: string }[] = [
+  { value: "default", label: "自选顺序" },
+  { value: "changeDesc", label: "涨幅从高到低" },
+  { value: "changeAsc", label: "涨幅从低到高" },
+];
+
+const WS_STATUS_META: Record<string, { label: string; className: string }> = {
+  open: { label: "实时推送已连接", className: "conn-open" },
+  connecting: { label: "正在连接行情服务", className: "conn-connecting" },
+  reconnecting: { label: "连接中断，正在重连", className: "conn-reconnecting" },
+  closed: { label: "行情连接已关闭", className: "conn-closed" },
+};
+
+function changePercent(quote: Quote | undefined): number | null {
+  if (!quote || quote.prev_close <= 0) return null;
+  return ((quote.price - quote.prev_close) / quote.prev_close) * 100;
+}
+
+async function readJson<T>(response: Response): Promise<T> {
+  try {
+    return (await response.json()) as T;
+  } catch (err) {
+    console.error("realtime response JSON parse failed:", err);
+    return {} as T;
+  }
+}
+
 export function RealtimePage() {
+  const { message } = App.useApp();
   const [codes, setCodes] = useState<string[]>([]);
   const [quotes, setQuotes] = useState<Record<string, Quote>>({});
   // nameFallback[code] = last-seen name from the search Modal — survives until
@@ -33,11 +70,18 @@ export function RealtimePage() {
   const [nameFallback, setNameFallback] = useState<Record<string, string>>({});
   const [trading, setTrading] = useState(true);
   const [statusReason, setStatusReason] = useState<string | null>(null);
-  const [wsStatus, setWsStatus] = useState<string>("connecting");
+  const [loadingWatchlist, setLoadingWatchlist] = useState(true);
+  const [listError, setListError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [keyword, setKeyword] = useState("");
+  const [sortMode, setSortMode] = useState<SortMode>("default");
+  const [loadingDefaults, setLoadingDefaults] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [searchQ, setSearchQ] = useState("");
   const [hits, setHits] = useState<StockSearchHit[]>([]);
   const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [addingCode, setAddingCode] = useState<string | null>(null);
 
   const onMessage = useCallback((msg: ServerMessage) => {
     if (msg.type === "snapshot" || msg.type === "update") {
@@ -55,24 +99,42 @@ export function RealtimePage() {
       window.location.href = "/login";
     },
   });
-  useEffect(() => setWsStatus(status), [status]);
 
   // Mount: fetch watchlist + snapshot.
   useEffect(() => {
+    let cancelled = false;
     void (async () => {
-      const r1 = await fetch("/api/realtime/watchlist");
-      if (!r1.ok) return;
-      const { codes: initial } = (await r1.json()) as { codes: string[] };
-      setCodes(initial);
-      if (initial.length > 0) {
-        const r2 = await fetch(`/api/realtime/snapshot?codes=${initial.join(",")}`);
-        if (r2.ok) {
-          const { quotes: snap } = (await r2.json()) as { quotes: Record<string, Quote> };
-          setQuotes(snap ?? {});
+      setLoadingWatchlist(true);
+      setListError(null);
+      try {
+        const r1 = await fetch("/api/realtime/watchlist");
+        if (!r1.ok) throw new Error(`HTTP ${r1.status}`);
+        const { codes: initial } = await readJson<{ codes?: string[] }>(r1);
+        const safeCodes = Array.isArray(initial) ? initial : [];
+        if (cancelled) return;
+        setCodes(safeCodes);
+        if (safeCodes.length > 0) {
+          try {
+            const r2 = await fetch(`/api/realtime/snapshot?codes=${safeCodes.join(",")}`);
+            if (!r2.ok) throw new Error(`HTTP ${r2.status}`);
+            const { quotes: snapshot } = await readJson<{ quotes?: Record<string, Quote> }>(r2);
+            if (!cancelled) setQuotes(snapshot ?? {});
+          } catch (err) {
+            console.error("load realtime snapshot failed:", err);
+            if (!cancelled) message.warning("最新快照加载失败，等待实时推送补齐");
+          }
         }
+      } catch (err) {
+        console.error("load realtime watchlist failed:", err);
+        if (!cancelled) setListError("自选股加载失败，请检查网络后重试");
+      } finally {
+        if (!cancelled) setLoadingWatchlist(false);
       }
     })();
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [message, reloadKey]);
 
   // Subscribe delta: send only codes not yet known to the server. Reset the
   // tracker on every (re)connect (status transits through "connecting" again)
@@ -96,205 +158,407 @@ export function RealtimePage() {
     }
   }, [status, codes, send]);
 
-  // Unsubscribe when removing a code
   const removeCode = async (code: string) => {
-    const r = await fetch(`/api/realtime/watchlist/${code}`, { method: "DELETE" });
-    if (!r.ok) {
-      message.error("删除失败");
-      return;
+    try {
+      const r = await fetch(`/api/realtime/watchlist/${code}`, { method: "DELETE" });
+      const payload = await readJson<{ codes?: string[]; error?: string }>(r);
+      if (!r.ok) throw new Error(payload.error ?? `HTTP ${r.status}`);
+      setCodes(payload.codes ?? []);
+      setQuotes((prev) => {
+        if (!(code in prev)) return prev;
+        const next = { ...prev };
+        delete next[code];
+        return next;
+      });
+      send({ action: "unsubscribe", codes: [code] });
+      syncedRef.current.delete(code);
+      message.success(`已移除 ${code}`);
+    } catch (err) {
+      console.error("remove watchlist code failed:", err);
+      message.error(err instanceof Error ? `移除失败：${err.message}` : "移除失败");
     }
-    const { codes: next } = (await r.json()) as { codes: string[] };
-    setCodes(next);
-    send({ action: "unsubscribe", codes: [code] });
-    syncedRef.current.delete(code);
+  };
+
+  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchSeqRef = useRef(0);
+  useEffect(
+    () => () => {
+      if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    },
+    []
+  );
+
+  const closeAddModal = () => {
+    setAddOpen(false);
+    setSearchQ("");
+    setHits([]);
+    setSearching(false);
+    setSearchError(null);
+    searchSeqRef.current += 1;
+    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
   };
 
   // Add single code via Modal hit
   const addCode = async (code: string, name: string) => {
-    const r = await fetch("/api/realtime/watchlist", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code }),
-    });
-    if (!r.ok) {
-      const e = (await r.json().catch(() => ({}))) as { error?: string };
-      message.error(e.error ?? "添加失败");
+    if (codes.includes(code)) {
+      message.info(`${code} 已在自选股中`);
       return;
     }
-    const { codes: next } = (await r.json()) as { codes: string[] };
-    setCodes(next);
-    setNameFallback((prev) => ({ ...prev, [code]: name }));
-    // Subscribe delta handled by the effect above
-    setAddOpen(false);
-    setSearchQ("");
-    setHits([]);
-    message.success(`已添加 ${code}`);
+    if (codes.length >= MAX_WATCHLIST) {
+      message.warning(`自选股最多 ${MAX_WATCHLIST} 只`);
+      return;
+    }
+    setAddingCode(code);
+    try {
+      const r = await fetch("/api/realtime/watchlist", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code }),
+      });
+      const payload = await readJson<{ codes?: string[]; error?: string }>(r);
+      if (!r.ok) throw new Error(payload.error ?? `HTTP ${r.status}`);
+      setCodes(payload.codes ?? codes);
+      setNameFallback((prev) => ({ ...prev, [code]: name }));
+      closeAddModal();
+      message.success(`已添加 ${code} ${name}`);
+    } catch (err) {
+      console.error("add watchlist code failed:", err);
+      message.error(err instanceof Error ? `添加失败：${err.message}` : "添加失败");
+    } finally {
+      setAddingCode(null);
+    }
   };
 
   // Use default Top-30 list
-  const useDefaults = async () => {
-    setSearching(true);
+  const loadDefaults = async () => {
+    setLoadingDefaults(true);
     try {
       const r = await fetch("/api/realtime/default-list");
-      if (!r.ok) {
-        message.error("获取默认列表失败");
-        return;
-      }
-      const { codes: defaults } = (await r.json()) as { codes: string[] };
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const { codes: defaults } = await readJson<{ codes?: string[] }>(r);
+      const defaultCodes = Array.isArray(defaults) ? defaults : [];
       // Merge: union of existing + defaults, dedup, cap at MAX_WATCHLIST.
-      const merged = Array.from(new Set([...codes, ...defaults])).slice(0, MAX_WATCHLIST);
-      // Persist any new codes to the server. Backend POST /api/realtime/watchlist
-      // accepts a single 6-digit `code` per request, so fire parallel requests
-      // for each missing code. Per-call failures are caught and ignored so one
-      // bad code doesn't sink the whole batch.
+      const merged = Array.from(new Set([...codes, ...defaultCodes])).slice(0, MAX_WATCHLIST);
       const toAdd = merged.filter((c) => !codes.includes(c));
-      if (toAdd.length > 0) {
+      const added: string[] = [];
+      // Add in small batches to avoid firing 30 parallel writes at the API.
+      for (let index = 0; index < toAdd.length; index += DEFAULTS_BATCH_SIZE) {
+        const batch = toAdd.slice(index, index + DEFAULTS_BATCH_SIZE);
         const results = await Promise.all(
-          toAdd.map(async (c) => {
+          batch.map(async (code) => {
             try {
-              const r2 = await fetch("/api/realtime/watchlist", {
+              const response = await fetch("/api/realtime/watchlist", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ code: c }),
+                body: JSON.stringify({ code }),
               });
-              return { code: c, ok: r2.ok };
-            } catch {
-              return { code: c, ok: false };
+              if (!response.ok) {
+                const payload = await readJson<{ error?: string }>(response);
+                console.error(`add default code ${code} failed: HTTP ${response.status}`, payload.error ?? "");
+              }
+              return { code, ok: response.ok };
+            } catch (err) {
+              console.error(`add default code ${code} failed:`, err);
+              return { code, ok: false };
             }
           })
         );
-        const failed = results.filter((x) => !x.ok);
+        const failed = results.filter((item) => !item.ok);
+        added.push(...results.filter((item) => item.ok).map((item) => item.code));
         if (failed.length > 0) {
           message.warning(`默认列表有 ${failed.length} 只添加失败，已跳过`);
         }
       }
-      setCodes(merged);
-      message.success(`已加载 ${defaults.length} 只默认股票`);
+      const nextCodes = [...codes, ...added].slice(0, MAX_WATCHLIST);
+      setCodes(nextCodes);
+      if (added.length === 0 && codes.length > 0) {
+        message.info("默认关注股票已全部在自选股中");
+      } else {
+        message.success(`已添加 ${added.length} 只默认关注股票`);
+      }
+    } catch (err) {
+      console.error("load default watchlist failed:", err);
+      message.error("获取默认列表失败，请稍后重试");
     } finally {
-      setSearching(false);
+      setLoadingDefaults(false);
     }
   };
 
-  // Debounced search
-  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => {
+  const onSearch = (value: string) => {
+    setSearchQ(value);
+    setSearchError(null);
     if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
-  }, []);
-  const onSearch = (q: string) => {
-    setSearchQ(q);
-    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
-    if (q.trim().length < 1) {
+    const trimmed = value.trim();
+    const seq = ++searchSeqRef.current;
+    if (trimmed.length === 0) {
       setHits([]);
+      setSearching(false);
       return;
     }
+    setSearching(true);
     searchTimerRef.current = setTimeout(() => {
       void (async () => {
-        const r = await fetch(`/api/stocks/search?q=${encodeURIComponent(q)}`);
-        if (!r.ok) return;
-        const data = (await r.json()) as { items: StockSearchHit[] };
-        setHits(data.items ?? []);
+        try {
+          const r = await fetch(`/api/stocks/search?q=${encodeURIComponent(trimmed)}`);
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          const data = await readJson<{ items?: StockSearchHit[] }>(r);
+          if (searchSeqRef.current !== seq) return;
+          setHits(Array.isArray(data.items) ? data.items : []);
+        } catch (err) {
+          console.error("stock search failed:", err);
+          if (searchSeqRef.current === seq) {
+            setHits([]);
+            setSearchError("搜索失败，请稍后重试");
+          }
+        } finally {
+          if (searchSeqRef.current === seq) setSearching(false);
+        }
       })();
     }, SEARCH_DEBOUNCE_MS);
   };
 
+  const visibleCodes = useMemo(() => {
+    const kw = keyword.trim().toLowerCase();
+    const filtered = kw
+      ? codes.filter((code) => {
+          const name = (quotes[code]?.name ?? nameFallback[code] ?? "").toLowerCase();
+          return code.toLowerCase().includes(kw) || name.includes(kw);
+        })
+      : codes;
+    if (sortMode === "default") return filtered;
+    return [...filtered].sort((left, right) => {
+      const pctLeft = changePercent(quotes[left]);
+      const pctRight = changePercent(quotes[right]);
+      if (pctLeft === null && pctRight === null) return 0;
+      if (pctLeft === null) return 1;
+      if (pctRight === null) return -1;
+      return sortMode === "changeDesc" ? pctRight - pctLeft : pctLeft - pctRight;
+    });
+  }, [codes, keyword, quotes, nameFallback, sortMode]);
+
+  const wsMeta = WS_STATUS_META[status] ?? {
+    label: status,
+    className: "conn-closed",
+  };
+  const trimmedQuery = searchQ.trim();
+
   return (
-    <Space direction="vertical" style={{ width: "100%" }} size="middle">
-      <Space style={{ justifyContent: "space-between", width: "100%" }}>
-        <Typography.Title level={3} style={{ margin: 0 }}>
-          实时行情
-        </Typography.Title>
-        <Space>
-          <Tag color={wsStatus === "open" ? "green" : wsStatus === "reconnecting" ? "orange" : "default"}>
-            WS: {wsStatus}
-          </Tag>
-          <Button onClick={useDefaults} loading={searching}>
-            使用 Top 30 默认关注
+    <div className="page-stack">
+      <div className="page-head">
+        <div>
+          <h1 className="page-title">实时行情</h1>
+          <p className="page-subtitle">
+            盘中每 3 秒推送一次自选股最新报价，最多关注 {MAX_WATCHLIST} 只标的
+          </p>
+        </div>
+        <div className="page-head-actions">
+          <span className={`conn-pill ${wsMeta.className}`} role="status">
+            <i />
+            {wsMeta.label}
+          </span>
+          <Button
+            icon={<ThunderboltOutlined />}
+            onClick={() => void loadDefaults()}
+            loading={loadingDefaults}
+          >
+            Top 30 默认关注
           </Button>
           <Button
             type="primary"
+            icon={<PlusOutlined />}
             onClick={() => setAddOpen(true)}
             disabled={codes.length >= MAX_WATCHLIST}
           >
-            + 添加股票
+            添加股票
           </Button>
-        </Space>
-      </Space>
+        </div>
+      </div>
 
-      {!trading && statusReason ? (
-        <Alert type="info" showIcon message={statusReason} description="自选股仍展示最近报价；交易时段开始后会自动恢复推送。" />
+      {status !== "open" ? (
+        <Alert
+          type={status === "connecting" ? "info" : "warning"}
+          showIcon
+          message={wsMeta.label}
+          description={
+            status === "connecting"
+              ? "连接成功后会自动订阅自选股并接收盘中报价。"
+              : "实时推送暂不可用，列表展示最近一次快照报价；连接恢复后会自动重新订阅。"
+          }
+        />
       ) : null}
 
-      <Card size="small" title={`自选股 (${codes.length}/${MAX_WATCHLIST})`}>
-        {codes.length === 0 ? (
-          <Space direction="vertical">
-            <Typography.Text type="secondary">还没有添加股票。</Typography.Text>
-            <Space>
-              <Button type="primary" onClick={() => setAddOpen(true)}>+ 添加股票</Button>
-              <Button onClick={useDefaults} loading={searching}>使用 Top 30 默认关注</Button>
+      {!trading ? (
+        <Alert
+          type="info"
+          showIcon
+          message={statusReason ?? "当前为非交易时段"}
+          description="自选股仍展示最近报价；交易时段开始后会自动恢复推送。"
+        />
+      ) : null}
+
+      {listError ? (
+        <Alert
+          type="error"
+          showIcon
+          message={listError}
+          action={
+            <Button
+              size="small"
+              loading={loadingWatchlist}
+              onClick={() => setReloadKey((value) => value + 1)}
+            >
+              重试
+            </Button>
+          }
+        />
+      ) : null}
+
+      <section className="panel">
+        <div className="panel-head">
+          <h2 className="panel-title">
+            自选股
+            <span className="panel-count">
+              {codes.length}/{MAX_WATCHLIST}
+            </span>
+          </h2>
+          <div className="filter-bar">
+            <Input
+              allowClear
+              prefix={<SearchOutlined />}
+              placeholder="筛选代码或名称"
+              value={keyword}
+              onChange={(event) => setKeyword(event.target.value)}
+              style={{ width: 180 }}
+              aria-label="筛选自选股"
+            />
+            <Select
+              value={sortMode}
+              onChange={setSortMode}
+              options={SORT_OPTIONS}
+              style={{ width: 152 }}
+              aria-label="排序方式"
+            />
+          </div>
+        </div>
+
+        {loadingWatchlist ? (
+          <div className="panel-loading">
+            <Spin />
+          </div>
+        ) : codes.length === 0 ? (
+          <div className="empty-state">
+            <ThunderboltOutlined className="empty-icon" />
+            <div className="empty-title">还没有添加自选股</div>
+            <p className="empty-desc">
+              搜索股票代码或名称加入自选，或一键加载 Top 30 默认关注列表。
+            </p>
+            <Space wrap>
+              <Button
+                type="primary"
+                icon={<PlusOutlined />}
+                onClick={() => setAddOpen(true)}
+              >
+                添加股票
+              </Button>
+              <Button
+                icon={<ThunderboltOutlined />}
+                onClick={() => void loadDefaults()}
+                loading={loadingDefaults}
+              >
+                Top 30 默认关注
+              </Button>
             </Space>
-          </Space>
+          </div>
+        ) : visibleCodes.length === 0 ? (
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={`没有匹配 “${keyword.trim()}” 的自选股`}
+            style={{ padding: "28px 0" }}
+          />
         ) : (
-          <table style={{ width: "100%", borderCollapse: "collapse" }}>
-            <thead>
-              <tr style={{ borderBottom: "1px solid #f0f0f0", color: "#666" }}>
-                <th style={{ textAlign: "left", padding: "6px 8px" }}>代码</th>
-                <th style={{ textAlign: "left", padding: "6px 8px" }}>名称</th>
-                <th style={{ textAlign: "right", padding: "6px 8px" }}>最新价</th>
-                <th style={{ textAlign: "right", padding: "6px 8px" }}>涨跌</th>
-                <th style={{ textAlign: "right", padding: "6px 8px" }}>涨跌幅</th>
-                <th style={{ textAlign: "right", padding: "6px 8px" }}>成交量</th>
-                <th style={{ textAlign: "right", padding: "6px 8px" }}>成交额</th>
-                <th style={{ textAlign: "right", padding: "6px 8px" }}>时间</th>
-                <th style={{ textAlign: "center", padding: "6px 8px" }}>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {codes.map((code) => (
-                <RealtimeQuoteRow
-                  key={code}
-                  code={code}
-                  nameFallback={nameFallback[code]}
-                  quote={quotes[code]}
-                  onRemove={() => removeCode(code)}
-                />
-              ))}
-            </tbody>
-          </table>
+          <div className="table-scroll">
+            <table className="rt-table">
+              <thead>
+                <tr>
+                  <th>代码</th>
+                  <th>名称</th>
+                  <th className="rt-num">最新价</th>
+                  <th className="rt-num">涨跌</th>
+                  <th className="rt-num">涨跌幅</th>
+                  <th className="rt-num">成交量</th>
+                  <th className="rt-num">成交额</th>
+                  <th className="rt-num">时间</th>
+                  <th className="rt-action">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleCodes.map((code) => (
+                  <RealtimeQuoteRow
+                    key={code}
+                    code={code}
+                    nameFallback={nameFallback[code]}
+                    quote={quotes[code]}
+                    onRemove={() => void removeCode(code)}
+                  />
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
-      </Card>
+      </section>
 
       <Modal
         title="添加股票"
         open={addOpen}
-        onCancel={() => setAddOpen(false)}
+        onCancel={closeAddModal}
         footer={null}
         destroyOnHidden
+        width={520}
       >
         <Input.Search
           placeholder="输入股票代码或名称"
           value={searchQ}
-          onChange={(e) => onSearch(e.target.value)}
+          onChange={(event) => onSearch(event.target.value)}
+          allowClear
+          loading={searching}
           autoFocus
         />
-        <div style={{ marginTop: 12, maxHeight: 300, overflow: "auto" }}>
-          {hits.map((h) => (
-            <div
-              key={h.code}
-              style={{
-                padding: "8px 4px",
-                borderBottom: "1px solid #f0f0f0",
-                cursor: "pointer",
-                display: "flex",
-                justifyContent: "space-between",
-              }}
-              onClick={() => addCode(h.code, h.name)}
-            >
-              <span>{h.code} {h.name}</span>
-              <Tag>{h.market}</Tag>
+        <div className="stock-hit-list">
+          {searching && hits.length === 0 ? (
+            <div className="search-hint">
+              <Spin size="small" /> 搜索中…
             </div>
-          ))}
+          ) : null}
+          {!searching && trimmedQuery.length === 0 ? (
+            <div className="search-hint">输入代码或名称后，点击搜索结果即可加入自选股</div>
+          ) : null}
+          {!searching && trimmedQuery.length > 0 && hits.length === 0 && !searchError ? (
+            <div className="search-hint">没有找到匹配的股票</div>
+          ) : null}
+          {searchError ? <div className="search-hint search-hint-error">{searchError}</div> : null}
+          {hits.map((hit) => {
+            const exists = codes.includes(hit.code);
+            const isAdding = addingCode === hit.code;
+            return (
+              <button
+                type="button"
+                key={hit.code}
+                className={`stock-hit${exists ? " is-added" : ""}`}
+                disabled={exists || addingCode !== null}
+                onClick={() => void addCode(hit.code, hit.name)}
+              >
+                <span className="stock-hit-main">
+                  <strong>{hit.code}</strong>
+                  <span>{hit.name}</span>
+                </span>
+                <span className="stock-hit-side">
+                  {exists ? <Tag>已在自选</Tag> : isAdding ? <Spin size="small" /> : <Tag>{hit.market}</Tag>}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </Modal>
-    </Space>
+    </div>
   );
 }

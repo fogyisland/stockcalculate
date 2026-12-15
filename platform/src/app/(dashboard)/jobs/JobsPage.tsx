@@ -1,18 +1,20 @@
 "use client";
-import { useEffect, useState, useCallback } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Card,
-  Table,
+  Alert,
+  App,
   Button,
-  Select,
-  Input,
-  Space,
   Form,
-  Tag,
+  Input,
+  Popconfirm,
   Progress,
-  message,
+  Select,
+  Space,
+  Table,
+  Tooltip,
 } from "antd";
 import type { TableProps } from "antd";
+import { ReloadOutlined } from "@ant-design/icons";
 import { LogModal } from "./LogModal";
 
 interface JobRecord {
@@ -46,209 +48,483 @@ const TASK_OPTIONS = [
   { value: "adjust_factors", label: "复权因子" },
 ];
 
-const STATUS_COLORS: Record<string, string> = {
-  pending: "default",
-  running: "processing",
-  done: "success",
-  failed: "error",
+const TASK_LABELS: Record<string, string> = Object.fromEntries(
+  TASK_OPTIONS.map((option) => [option.value, option.label])
+);
+
+const STATUS_META: Record<string, { label: string; className: string }> = {
+  pending: { label: "排队中", className: "" },
+  running: { label: "运行中", className: "status-run" },
+  done: { label: "已完成", className: "status-ok" },
+  failed: { label: "失败", className: "status-fail" },
 };
 
+const STATUS_FILTER_OPTIONS = [
+  { value: "all", label: "全部状态" },
+  { value: "pending", label: "排队中" },
+  { value: "running", label: "运行中" },
+  { value: "done", label: "已完成" },
+  { value: "failed", label: "失败" },
+];
+
+const HISTORY_PAGE_SIZE = 10;
+
+async function readJson<T>(response: Response): Promise<T> {
+  try {
+    return (await response.json()) as T;
+  } catch (err) {
+    console.error("jobs response JSON parse failed:", err);
+    return {} as T;
+  }
+}
+
+function pad(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+function formatDateTime(value: string | null): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+    date.getHours()
+  )}:${pad(date.getMinutes())}`;
+}
+
+function formatDuration(startedAt: string | null, finishedAt: string | null): string {
+  if (!startedAt) return "—";
+  const start = new Date(startedAt).getTime();
+  const end = finishedAt ? new Date(finishedAt).getTime() : Date.now();
+  if (Number.isNaN(start) || Number.isNaN(end)) return "—";
+  const seconds = Math.max(0, Math.round((end - start) / 1000));
+  if (seconds < 1) return "<1 秒";
+  if (seconds < 60) return `${seconds} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  const restSeconds = seconds % 60;
+  if (minutes < 60) {
+    return restSeconds > 0 ? `${minutes} 分 ${restSeconds} 秒` : `${minutes} 分`;
+  }
+  const hours = Math.floor(minutes / 60);
+  const restMinutes = minutes % 60;
+  return restMinutes > 0 ? `${hours} 小时 ${restMinutes} 分` : `${hours} 小时`;
+}
+
+function renderStatus(value: string) {
+  const meta = STATUS_META[value] ?? { label: value, className: "" };
+  return (
+    <span className={`status-pill ${meta.className}`}>
+      <i />
+      {meta.label}
+    </span>
+  );
+}
+
 export function JobsPage() {
+  const { message } = App.useApp();
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [progressMap, setProgressMap] = useState<Record<number, ProgressInfo>>({});
   const [logModalJobId, setLogModalJobId] = useState<number | null>(null);
   const [triggerTask, setTriggerTask] = useState<string>("daily");
   const [scheduleForm] = Form.useForm();
-  const [loading, setLoading] = useState(false);
+  const [triggering, setTriggering] = useState(false);
+  const [scheduling, setScheduling] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [taskFilter, setTaskFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [historyPage, setHistoryPage] = useState(1);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (manual = false) => {
+    if (manual) setRefreshing(true);
     try {
-      const r = await fetch("/api/jobs?limit=50");
-      const d = await r.json();
-      setJobs(d.jobs || []);
-      // Refresh progress for running/pending jobs
-      const running = (d.jobs || []).filter(
-        (j: JobRecord) => j.status === "running" || j.status === "pending"
+      const response = await fetch("/api/jobs?limit=100");
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await readJson<{ jobs?: JobRecord[] }>(response);
+      const list = Array.isArray(data.jobs) ? data.jobs : [];
+      setJobs(list);
+      setLoadError(null);
+
+      const running = list.filter(
+        (job) => job.status === "running" || job.status === "pending"
       );
-      for (const j of running) {
-        const pr = await fetch(`/api/jobs/${j.id}/progress`);
-        if (pr.ok) {
-          const p = await pr.json();
-          setProgressMap(prev => ({ ...prev, [j.id]: p }));
+      const entries = await Promise.all(
+        running.map(async (job) => {
+          try {
+            const progressResponse = await fetch(`/api/jobs/${job.id}/progress`);
+            if (!progressResponse.ok) throw new Error(`HTTP ${progressResponse.status}`);
+            const progress = await readJson<ProgressInfo>(progressResponse);
+            return [job.id, progress] as const;
+          } catch (err) {
+            console.error(`load progress for job ${job.id} failed:`, err);
+            return null;
+          }
+        })
+      );
+      setProgressMap((previous) => {
+        const next: Record<number, ProgressInfo> = { ...previous };
+        for (const entry of entries) {
+          if (entry) next[entry[0]] = entry[1];
         }
-      }
+        for (const job of list) {
+          if (job.status !== "running" && job.status !== "pending") {
+            delete next[job.id];
+          }
+        }
+        return next;
+      });
     } catch (err) {
-      console.error("refresh failed:", err);
+      console.error("refresh jobs failed:", err);
+      setLoadError(err instanceof Error ? `刷新任务列表失败：${err.message}` : "刷新任务列表失败");
+    } finally {
+      if (manual) setRefreshing(false);
     }
   }, []);
 
   useEffect(() => {
     void refresh();
-    const id = setInterval(refresh, 3000);
-    return () => clearInterval(id);
+    const tick = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    const timer = setInterval(tick, 3000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
   }, [refresh]);
 
   const onTrigger = async () => {
-    setLoading(true);
+    setTriggering(true);
     try {
-      const r = await fetch("/api/jobs/run", {
+      const response = await fetch("/api/jobs/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ taskName: triggerTask }),
       });
-      if (!r.ok) {
-        const e = await r.json();
-        message.error(`触发失败: ${e.error}`);
-      } else {
-        message.success("已加入队列");
-        await refresh();
-      }
+      const payload = await readJson<{ error?: string }>(response);
+      if (!response.ok) throw new Error(payload.error ?? `HTTP ${response.status}`);
+      message.success("已加入采集队列");
+      await refresh();
+    } catch (err) {
+      console.error("trigger job failed:", err);
+      message.error(err instanceof Error ? `触发失败：${err.message}` : "触发失败");
     } finally {
-      setLoading(false);
+      setTriggering(false);
     }
   };
 
   const onSchedule = async (values: { taskName: string; cron: string }) => {
-    const r = await fetch("/api/jobs/schedule", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(values),
-    });
-    if (!r.ok) {
-      const e = await r.json();
-      message.error(`添加失败: ${e.error}`);
-    } else {
+    setScheduling(true);
+    try {
+      const response = await fetch("/api/jobs/schedule", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(values),
+      });
+      const payload = await readJson<{ error?: string }>(response);
+      if (!response.ok) throw new Error(payload.error ?? `HTTP ${response.status}`);
       message.success("已添加定时任务");
       scheduleForm.resetFields();
       await refresh();
+    } catch (err) {
+      console.error("add schedule failed:", err);
+      message.error(err instanceof Error ? `添加失败：${err.message}` : "添加失败");
+    } finally {
+      setScheduling(false);
     }
   };
 
   const onCancelSchedule = async (id: number) => {
-    const r = await fetch(`/api/jobs/schedule/${id}`, { method: "DELETE" });
-    if (r.ok) {
-      message.success("已删除");
+    try {
+      const response = await fetch(`/api/jobs/schedule/${id}`, { method: "DELETE" });
+      if (!response.ok) {
+        const payload = await readJson<{ error?: string }>(response);
+        throw new Error(payload.error ?? `HTTP ${response.status}`);
+      }
+      message.success("已删除定时任务");
       await refresh();
-    } else {
-      message.error("删除失败");
+    } catch (err) {
+      console.error("delete schedule failed:", err);
+      message.error(err instanceof Error ? `删除失败：${err.message}` : "删除失败");
     }
   };
 
+  const renderProgress = (
+    job: JobRecord,
+    progress: ProgressInfo | undefined
+  ) => {
+    if (job.status === "pending") {
+      return <span className="muted">等待执行</span>;
+    }
+    const source =
+      progress && progress.total > 0
+        ? progress
+        : job.total > 0
+          ? { done: job.done, total: job.total, failed: job.failed }
+          : null;
+    if (!source) {
+      if (job.status === "done") return <span className="muted">已完成</span>;
+      return <span className="muted">—</span>;
+    }
+    const percent = Math.min(100, Math.round((source.done / source.total) * 100));
+    return (
+      <div className="job-progress">
+        <Progress
+          percent={percent}
+          size="small"
+          showInfo={false}
+          strokeColor={job.status === "failed" ? "#c7382c" : "#146b55"}
+          trailColor="#edf1ec"
+        />
+        <span className="job-progress-text">
+          {source.done.toLocaleString("zh-CN")} / {source.total.toLocaleString("zh-CN")}
+          {source.failed > 0 ? ` · 失败 ${source.failed}` : ""}
+        </span>
+      </div>
+    );
+  };
+
   const historyColumns: TableProps<JobRecord>["columns"] = [
-    { title: "ID", dataIndex: "id", width: 60 },
     {
       title: "任务",
       dataIndex: "taskName",
-      width: 110,
-      render: (v: string) => TASK_OPTIONS.find(o => o.value === v)?.label ?? v,
+      width: 130,
+      render: (value: string, row: JobRecord) => (
+        <span className="job-task">
+          {TASK_LABELS[value] ?? value}
+          <span className="job-id">#{row.id}</span>
+        </span>
+      ),
     },
     {
       title: "状态",
       dataIndex: "status",
-      width: 90,
-      render: (v: string) => <Tag color={STATUS_COLORS[v]}>{v}</Tag>,
+      width: 110,
+      render: (value: string) => renderStatus(value),
     },
     {
-      title: "触发",
+      title: "触发方式",
       dataIndex: "trigger",
       width: 90,
-      render: (v: string) => (v === "manual" ? "手动" : "定时"),
+      render: (value: string) => (value === "manual" ? "手动" : "定时"),
     },
     {
       title: "进度",
       key: "progress",
       width: 200,
-      render: (_: unknown, r: JobRecord) => {
-        const p = progressMap[r.id];
-        if (!p || p.total === 0) return r.status === "done" ? "完成" : "-";
-        const percent = Math.min(100, Math.round((p.done / p.total) * 100));
-        return <Progress percent={percent} size="small" format={() => `${p.done}/${p.total}`} />;
-      },
+      render: (_value: unknown, row: JobRecord) => renderProgress(row, progressMap[row.id]),
     },
     {
-      title: "开始",
+      title: "开始时间",
       dataIndex: "startedAt",
-      width: 170,
-      render: (v: string | null) => (v ? new Date(v).toLocaleString() : "-"),
+      width: 150,
+      render: (value: string | null) => (
+        <span className="mono-cell">{formatDateTime(value)}</span>
+      ),
     },
     {
-      title: "结束",
-      dataIndex: "finishedAt",
-      width: 170,
-      render: (v: string | null) => (v ? new Date(v).toLocaleString() : "-"),
+      title: "耗时",
+      key: "duration",
+      width: 110,
+      render: (_value: unknown, row: JobRecord) => (
+        <span className="mono-cell">{formatDuration(row.startedAt, row.finishedAt)}</span>
+      ),
     },
     {
       title: "错误",
       dataIndex: "error",
-      render: (v: string | null) => v ?? "-",
+      width: 170,
+      render: (value: string | null) =>
+        value ? (
+          <Tooltip title={value}>
+            <span className="job-error">{value}</span>
+          </Tooltip>
+        ) : (
+          <span className="muted">—</span>
+        ),
     },
     {
       title: "操作",
       key: "actions",
-      width: 80,
-      render: (_: unknown, r: JobRecord) => (
-        <Button size="small" onClick={() => setLogModalJobId(r.id)}>日志</Button>
+      width: 84,
+      fixed: "right",
+      render: (_value: unknown, row: JobRecord) => (
+        <Button size="small" onClick={() => setLogModalJobId(row.id)}>
+          日志
+        </Button>
       ),
     },
   ];
 
   const scheduledColumns: TableProps<JobRecord>["columns"] = [
-    { title: "ID", dataIndex: "id", width: 60 },
     {
       title: "任务",
       dataIndex: "taskName",
-      width: 110,
-      render: (v: string) => TASK_OPTIONS.find(o => o.value === v)?.label ?? v,
+      width: 140,
+      render: (value: string, row: JobRecord) => (
+        <span className="job-task">
+          {TASK_LABELS[value] ?? value}
+          <span className="job-id">#{row.id}</span>
+        </span>
+      ),
     },
-    { title: "Cron", dataIndex: "cron", width: 150 },
+    {
+      title: "Cron",
+      dataIndex: "cron",
+      width: 140,
+      render: (value: string | null) => <code className="cron-code">{value ?? "—"}</code>,
+    },
     {
       title: "下次执行",
       dataIndex: "scheduledAt",
-      width: 200,
-      render: (v: string | null) => (v ? new Date(v).toLocaleString() : "-"),
+      width: 170,
+      render: (value: string | null) => (
+        <span className="mono-cell">{formatDateTime(value)}</span>
+      ),
+    },
+    {
+      title: "状态",
+      dataIndex: "status",
+      width: 110,
+      render: (value: string) => renderStatus(value),
     },
     {
       title: "操作",
       key: "actions",
-      width: 80,
-      render: (_: unknown, r: JobRecord) => (
-        <Button size="small" danger onClick={() => onCancelSchedule(r.id)}>删除</Button>
+      width: 90,
+      render: (_value: unknown, row: JobRecord) => (
+        <Popconfirm
+          title="删除该定时任务？"
+          description="删除后将不再按计划自动执行。"
+          okText="删除"
+          cancelText="取消"
+          okButtonProps={{ danger: true }}
+          onConfirm={() => void onCancelSchedule(row.id)}
+        >
+          <Button size="small" danger>
+            删除
+          </Button>
+        </Popconfirm>
       ),
     },
   ];
 
-  const scheduledJobs = jobs.filter(j => j.trigger === "scheduled");
-  const historyJobs = jobs.filter(j => j.trigger === "manual");
+  const scheduledJobs = useMemo(
+    () => jobs.filter((job) => job.trigger === "scheduled"),
+    [jobs]
+  );
+  const historyJobs = useMemo(
+    () => jobs.filter((job) => job.trigger === "manual"),
+    [jobs]
+  );
+  const filteredHistory = useMemo(
+    () =>
+      historyJobs.filter(
+        (job) =>
+          (taskFilter === "all" || job.taskName === taskFilter) &&
+          (statusFilter === "all" || job.status === statusFilter)
+      ),
+    [historyJobs, taskFilter, statusFilter]
+  );
+
+  const hasHistoryFilter = taskFilter !== "all" || statusFilter !== "all";
 
   return (
-    <Space direction="vertical" style={{ width: "100%" }} size="large">
-      <Card title="手动触发">
-        <Space>
-          <span>任务：</span>
+    <div className="page-stack">
+      <div className="page-head">
+        <div>
+          <h1 className="page-title">采集管理</h1>
+          <p className="page-subtitle">
+            手动触发行情采集、配置定时调度，并跟踪任务进度与执行日志
+          </p>
+        </div>
+        <div className="page-head-actions">
+          <span className="live-hint">
+            <span className="live-dot" />
+            每 3 秒自动刷新
+          </span>
+          <Button
+            icon={<ReloadOutlined />}
+            loading={refreshing}
+            onClick={() => void refresh(true)}
+          >
+            刷新
+          </Button>
+        </div>
+      </div>
+
+      {loadError ? (
+        <Alert
+          type="error"
+          showIcon
+          message="任务列表加载失败"
+          description={loadError}
+          action={
+            <Button size="small" onClick={() => void refresh(true)}>
+              重试
+            </Button>
+          }
+        />
+      ) : null}
+
+      <section className="panel">
+        <div className="panel-head">
+          <h2 className="panel-title">手动触发</h2>
+        </div>
+        <Space wrap size="middle">
+          <span className="field-label">采集任务</span>
           <Select
             value={triggerTask}
             onChange={setTriggerTask}
             options={TASK_OPTIONS}
-            style={{ width: 150 }}
+            style={{ width: 180 }}
+            aria-label="选择采集任务"
           />
-          <Button type="primary" loading={loading} onClick={onTrigger}>
+          <Button
+            type="primary"
+            loading={triggering}
+            onClick={() => void onTrigger()}
+          >
             立即执行
           </Button>
         </Space>
-      </Card>
+        <p className="panel-hint">
+          任务加入队列后按顺序执行；当前任务结束后会自动开始下一个排队任务，可在下方任务历史查看进度与日志。
+        </p>
+      </section>
 
-      <Card title="定时调度">
-        <Form form={scheduleForm} layout="inline" onFinish={onSchedule}>
-          <Form.Item name="taskName" rules={[{ required: true }]}>
-            <Select placeholder="任务" options={TASK_OPTIONS} style={{ width: 150 }} />
+      <section className="panel">
+        <div className="panel-head">
+          <h2 className="panel-title">定时调度</h2>
+          <span className="panel-count">{scheduledJobs.length} 个计划</span>
+        </div>
+        <Form
+          form={scheduleForm}
+          layout="inline"
+          onFinish={(values) => void onSchedule(values)}
+          className="inline-form"
+        >
+          <Form.Item
+            name="taskName"
+            rules={[{ required: true, message: "请选择任务" }]}
+          >
+            <Select placeholder="选择任务" options={TASK_OPTIONS} style={{ width: 170 }} />
           </Form.Item>
-          <Form.Item name="cron" rules={[{ required: true }]}>
-            <Input placeholder="0 2 * * *" style={{ width: 200 }} />
+          <Form.Item
+            name="cron"
+            rules={[{ required: true, message: "请输入 Cron 表达式" }]}
+          >
+            <Input placeholder="0 2 * * *" style={{ width: 190 }} />
           </Form.Item>
           <Form.Item>
-            <Button type="primary" htmlType="submit">添加</Button>
+            <Button type="primary" htmlType="submit" loading={scheduling}>
+              添加定时任务
+            </Button>
           </Form.Item>
         </Form>
+        <p className="panel-hint">
+          Cron 为 5 段格式（分 时 日 月 周），例如 0 2 * * * 表示每天 02:00 执行。
+        </p>
         <Table<JobRecord>
           rowKey="id"
           style={{ marginTop: 16 }}
@@ -256,24 +532,65 @@ export function JobsPage() {
           columns={scheduledColumns}
           pagination={false}
           size="small"
+          scroll={{ x: 640 }}
+          locale={{ emptyText: "暂无定时任务" }}
         />
-      </Card>
+      </section>
 
-      <Card title="任务历史">
+      <section className="panel">
+        <div className="panel-head">
+          <h2 className="panel-title">
+            任务历史
+            <span className="panel-count">{filteredHistory.length}</span>
+          </h2>
+          <div className="filter-bar">
+            <Select
+              value={taskFilter}
+              onChange={(value) => {
+                setTaskFilter(value);
+                setHistoryPage(1);
+              }}
+              options={[{ value: "all", label: "全部任务" }, ...TASK_OPTIONS]}
+              style={{ width: 140 }}
+              aria-label="按任务筛选"
+            />
+            <Select
+              value={statusFilter}
+              onChange={(value) => {
+                setStatusFilter(value);
+                setHistoryPage(1);
+              }}
+              options={STATUS_FILTER_OPTIONS}
+              style={{ width: 130 }}
+              aria-label="按状态筛选"
+            />
+          </div>
+        </div>
         <Table<JobRecord>
           rowKey="id"
-          dataSource={historyJobs}
+          dataSource={filteredHistory}
           columns={historyColumns}
-          pagination={{ pageSize: 20 }}
+          pagination={{
+            current: historyPage,
+            pageSize: HISTORY_PAGE_SIZE,
+            total: filteredHistory.length,
+            showSizeChanger: false,
+            showTotal: (total) => `共 ${total} 条`,
+            onChange: (page) => setHistoryPage(page),
+          }}
           size="small"
+          scroll={{ x: 1080 }}
+          locale={{
+            emptyText: hasHistoryFilter ? "没有符合筛选条件的任务" : "暂无手动采集任务",
+          }}
         />
-      </Card>
+      </section>
 
       <LogModal
         jobId={logModalJobId}
         open={logModalJobId !== null}
         onClose={() => setLogModalJobId(null)}
       />
-    </Space>
+    </div>
   );
 }

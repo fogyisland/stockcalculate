@@ -21,42 +21,57 @@ function fmtNum(v: number, digits = 2): string {
 function fmtVolume(v: number): string {
   if (v >= 100_000_000) return `${(v / 100_000_000).toFixed(2)}亿`;
   if (v >= 10_000) return `${(v / 10_000).toFixed(2)}万`;
-  return String(v);
+  return String(Math.round(v));
+}
+
+function formatTime(timestamp: number): string {
+  const date = new Date(timestamp);
+  const hours = String(date.getHours()).padStart(2, "0");
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  const seconds = String(date.getSeconds()).padStart(2, "0");
+  return `${hours}:${minutes}:${seconds}`;
 }
 
 export function RealtimeQuoteRow({ code, nameFallback, quote, onRemove }: Props) {
-  const hasQuote = Boolean(quote);
-  const change = hasQuote ? quote!.price - quote!.prev_close : 0;
-  const changePct = hasQuote ? (change / quote!.prev_close) * 100 : 0;
-  const isUp = change > 0;
-  const isDown = change < 0;
-  const color = hasQuote ? (isUp ? "#cf1322" : isDown ? "#389e0d" : undefined) : undefined;
-  const ts = hasQuote ? new Date(quote!.timestamp) : null;
-  const timeStr = ts
-    ? `${String(ts.getHours()).padStart(2, "0")}:${String(ts.getMinutes()).padStart(2, "0")}:${String(ts.getSeconds()).padStart(2, "0")}`
-    : PLACEHOLDER;
+  const hasQuote = quote !== undefined;
+  const change = quote ? quote.price - quote.prev_close : 0;
+  const changePct =
+    quote && quote.prev_close > 0 ? (change / quote.prev_close) * 100 : 0;
+  const isUp = hasQuote && change > 0;
+  const isDown = hasQuote && change < 0;
+  const toneClass = hasQuote ? (isUp ? "rt-up" : isDown ? "rt-down" : "rt-flat") : "";
+  const name = (quote ? quote.name : undefined) ?? nameFallback ?? PLACEHOLDER;
+  const timeStr = quote ? formatTime(quote.timestamp) : PLACEHOLDER;
 
   return (
-    <tr style={{ opacity: hasQuote ? 1 : 0.5 }}>
-      <td style={{ padding: "6px 8px" }}>{code}</td>
-      <td style={{ padding: "6px 8px" }}>{hasQuote ? quote!.name : nameFallback ?? PLACEHOLDER}</td>
-      <td style={{ padding: "6px 8px", textAlign: "right", color, fontWeight: 600 }}>
-        {hasQuote ? fmtNum(quote!.price, 2) : PLACEHOLDER}
+    <tr className={hasQuote ? undefined : "rt-row-pending"}>
+      <td className="rt-code">{code}</td>
+      <td className="rt-name" title={name}>
+        {name}
       </td>
-      <td style={{ padding: "6px 8px", textAlign: "right", color }}>
-        {hasQuote ? `${isUp ? "+" : ""}${fmtNum(change, 3)}` : PLACEHOLDER}
+      <td className={`rt-num rt-price ${toneClass}`}>
+        {quote ? fmtNum(quote.price, 2) : PLACEHOLDER}
       </td>
-      <td style={{ padding: "6px 8px", textAlign: "right", color }}>
-        {hasQuote ? `${isUp ? "+" : ""}${fmtNum(changePct, 2)}%` : PLACEHOLDER}
+      <td className={`rt-num ${toneClass}`}>
+        {quote ? `${isUp ? "+" : ""}${fmtNum(change, 3)}` : PLACEHOLDER}
       </td>
-      <td style={{ padding: "6px 8px", textAlign: "right" }}>{hasQuote ? fmtVolume(quote!.volume) : PLACEHOLDER}</td>
-      <td style={{ padding: "6px 8px", textAlign: "right" }}>{hasQuote ? fmtVolume(quote!.amount) : PLACEHOLDER}</td>
-      <td style={{ padding: "6px 8px", textAlign: "right", color: "#999" }}>{timeStr}</td>
-      <td style={{ padding: "6px 8px", textAlign: "center" }}>
+      <td className={`rt-num ${toneClass}`}>
+        {quote ? `${isUp ? "+" : ""}${fmtNum(changePct, 2)}%` : PLACEHOLDER}
+      </td>
+      <td className="rt-num">{quote ? fmtVolume(quote.volume) : PLACEHOLDER}</td>
+      <td className="rt-num">{quote ? fmtVolume(quote.amount) : PLACEHOLDER}</td>
+      <td className="rt-num rt-time">{timeStr}</td>
+      <td className="rt-action">
         {onRemove ? (
-          <a onClick={onRemove} style={{ color: "#999", cursor: "pointer" }}>
+          <button
+            type="button"
+            className="rt-remove"
+            aria-label={`移除 ${code}`}
+            title="从自选股移除"
+            onClick={onRemove}
+          >
             ×
-          </a>
+          </button>
         ) : null}
       </td>
     </tr>

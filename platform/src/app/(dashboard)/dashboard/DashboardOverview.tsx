@@ -394,7 +394,7 @@ export function DashboardOverview() {
           icon={<DatabaseOutlined />}
           label="复权因子"
           value={stats.withAdjust}
-          hint={`分钟线最新 ${stats.lastMinuteDate ?? "—"}`}
+          hint={`标的覆盖率 ${percentOf(stats.withAdjust, stats.totalStocks)}%`}
           tone="gold"
         />
         <KpiCard

@@ -194,6 +194,7 @@ function resolveOpenKeys(pathname: string): string[] {
 }
 
 function resolvePageTitle(pathname: string): string {
+  if (/^\/data\/[^/]+$/.test(pathname)) return "K 线详情";
   const matched = PAGE_TITLES.filter((entry) => matchesPath(pathname, entry.prefix)).sort(
     (left, right) => right.prefix.length - left.prefix.length
   );
@@ -239,12 +240,23 @@ interface Props {
 export function DashboardShell({ username, displayName, permissions, children }: Props) {
   const pathname = usePathname();
   const [collapsed, setCollapsed] = useState(false);
+  const [isMobile, setIsMobile] = useState(false);
   const [openKeys, setOpenKeys] = useState<string[]>(() => resolveOpenKeys(pathname));
 
   useEffect(() => {
     const activeParents = resolveOpenKeys(pathname);
     setOpenKeys((previous) => Array.from(new Set([...previous, ...activeParents])));
-  }, [pathname]);
+    if (isMobile) setCollapsed(true);
+  }, [pathname, isMobile]);
+
+  useEffect(() => {
+    if (!isMobile || collapsed) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setCollapsed(true);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isMobile, collapsed]);
 
   const menuItems = useMemo(() => buildMenuItems(MENU_GROUPS, permissions), [permissions]);
   const selectedKeys = useMemo(() => [resolveSelectedKey(pathname)], [pathname]);
@@ -252,6 +264,13 @@ export function DashboardShell({ username, displayName, permissions, children }:
 
   return (
     <Layout className="app-shell">
+      {isMobile && !collapsed ? (
+        <div
+          className="app-sider-backdrop"
+          aria-hidden="true"
+          onClick={() => setCollapsed(true)}
+        />
+      ) : null}
       <Layout.Sider
         className="app-sider"
         width={232}
@@ -260,7 +279,10 @@ export function DashboardShell({ username, displayName, permissions, children }:
         collapsed={collapsed}
         trigger={null}
         breakpoint="lg"
-        onBreakpoint={(broken) => setCollapsed(broken)}
+        onBreakpoint={(broken) => {
+          setIsMobile(broken);
+          setCollapsed(broken);
+        }}
       >
         <Link href="/dashboard" className="app-brand" style={{ textDecoration: "none" }}>
           <BrandMark size={32} />

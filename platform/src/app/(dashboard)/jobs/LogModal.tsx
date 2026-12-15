@@ -1,6 +1,6 @@
 "use client";
-import { useEffect, useState, useRef } from "react";
-import { Modal, Button, Space, Spin } from "antd";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Alert, Button, Modal, Space, Spin } from "antd";
 
 interface Props {
   jobId: number | null;
@@ -8,89 +8,111 @@ interface Props {
   onClose: () => void;
 }
 
+interface LogResponse {
+  lines?: string[];
+  total?: number;
+}
+
+const LIMIT = 100;
+
 export function LogModal({ jobId, open, onClose }: Props) {
   const [lines, setLines] = useState<string[]>([]);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
   const [loading, setLoading] = useState(false);
-  const pollRef = useRef<NodeJS.Timeout | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const offsetRef = useRef(0);
 
-  const LIMIT = 100;
-
-  const fetchLogs = async (id: number, off: number) => {
+  const fetchLogs = useCallback(async (id: number, nextOffset: number) => {
     setLoading(true);
     try {
-      const r = await fetch(`/api/jobs/${id}/logs?offset=${off}&limit=${LIMIT}`);
-      if (r.ok) {
-        const d = await r.json();
-        setLines(d.lines || []);
-        setTotal(d.total || 0);
+      const response = await fetch(`/api/jobs/${id}/logs?offset=${nextOffset}&limit=${LIMIT}`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      let data: LogResponse = {};
+      try {
+        data = (await response.json()) as LogResponse;
+      } catch (parseError) {
+        console.error("job logs JSON parse failed:", parseError);
+        throw new Error("返回内容无法解析");
       }
+      setLines(Array.isArray(data.lines) ? data.lines : []);
+      setTotal(typeof data.total === "number" ? data.total : 0);
+      setError(null);
+    } catch (err) {
+      console.error("load job logs failed:", err);
+      setError(err instanceof Error ? `日志加载失败：${err.message}` : "日志加载失败");
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (!open || jobId === null) return;
     setOffset(0);
     offsetRef.current = 0;
+    setLines([]);
+    setTotal(0);
+    setError(null);
     void fetchLogs(jobId, 0);
-    pollRef.current = setInterval(() => {
-      void fetchLogs(jobId, offsetRef.current);
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void fetchLogs(jobId, offsetRef.current);
+      }
     }, 5000);
-    return () => {
-      if (pollRef.current) clearInterval(pollRef.current);
-    };
-  }, [open, jobId]);
+    return () => clearInterval(timer);
+  }, [open, jobId, fetchLogs]);
 
-  const prev = () => {
+  const goToOffset = (nextOffset: number) => {
     if (jobId === null) return;
-    const next = Math.max(0, offset - LIMIT);
-    setOffset(next);
-    offsetRef.current = next;
-    void fetchLogs(jobId, next);
-  };
-  const nextPg = () => {
-    if (jobId === null) return;
-    if (offset + LIMIT >= total) return;
-    const nextOff = offset + LIMIT;
-    setOffset(nextOff);
-    offsetRef.current = nextOff;
-    void fetchLogs(jobId, nextOff);
+    const safeOffset = Math.max(0, nextOffset);
+    setOffset(safeOffset);
+    offsetRef.current = safeOffset;
+    void fetchLogs(jobId, safeOffset);
   };
 
   return (
     <Modal
-      title={`日志 #${jobId}`}
+      title={`任务日志 #${jobId ?? "—"}`}
       open={open}
       onCancel={onClose}
       footer={null}
-      width={800}
+      width={820}
     >
-      <Space style={{ marginBottom: 8 }}>
-        <Button onClick={prev} disabled={offset === 0}>上一页</Button>
-        <span>
+      <Space wrap className="log-toolbar">
+        <Button onClick={() => goToOffset(offset - LIMIT)} disabled={offset === 0}>
+          上一页
+        </Button>
+        <span className="log-range">
           {total === 0 ? "0" : `${offset + 1}-${Math.min(offset + LIMIT, total)} / ${total}`}
         </span>
-        <Button onClick={nextPg} disabled={offset + LIMIT >= total}>下一页</Button>
-      </Space>
-      <Spin spinning={loading}>
-        <pre
-          style={{
-            background: "#1e1e1e",
-            color: "#d4d4d4",
-            padding: 12,
-            borderRadius: 4,
-            maxHeight: 500,
-            overflow: "auto",
-            fontSize: 12,
-            fontFamily: "monospace",
-          }}
+        <Button
+          onClick={() => goToOffset(offset + LIMIT)}
+          disabled={offset + LIMIT >= total}
         >
-          {lines.length === 0 ? "(暂无日志)" : lines.join("\n")}
-        </pre>
+          下一页
+        </Button>
+        <Button onClick={() => jobId !== null && void fetchLogs(jobId, offset)} loading={loading}>
+          刷新
+        </Button>
+      </Space>
+      {error ? (
+        <Alert
+          type="error"
+          showIcon
+          message={error}
+          style={{ marginBottom: 10 }}
+          action={
+            <Button
+              size="small"
+              onClick={() => jobId !== null && void fetchLogs(jobId, offset)}
+            >
+              重试
+            </Button>
+          }
+        />
+      ) : null}
+      <Spin spinning={loading}>
+        <pre className="log-view">{lines.length === 0 ? "(暂无日志)" : lines.join("\n")}</pre>
       </Spin>
     </Modal>
   );

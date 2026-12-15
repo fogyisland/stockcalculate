@@ -2,7 +2,17 @@
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
-import { Card, Space, Select, DatePicker, Button, Spin, Alert, Descriptions } from "antd";
+import {
+  Alert,
+  Button,
+  DatePicker,
+  Descriptions,
+  Empty,
+  Select,
+  Spin,
+  Tag,
+} from "antd";
+import { ArrowLeftOutlined, ReloadOutlined } from "@ant-design/icons";
 import dayjs, { Dayjs } from "dayjs";
 
 const ReactECharts = dynamic(() => import("echarts-for-react"), { ssr: false });
@@ -31,6 +41,33 @@ interface Props {
   hasDaily: boolean;
 }
 
+type AdjustMode = "none" | "qfq" | "hfq";
+
+const MARKET_LABELS: Record<Stock["market"], string> = {
+  SH: "上交所",
+  SZ: "深交所",
+  BJ: "北交所",
+};
+
+const ADJUST_LABELS: Record<AdjustMode, string> = {
+  none: "不复权",
+  qfq: "前复权",
+  hfq: "后复权",
+};
+
+const ADJUST_OPTIONS: { value: AdjustMode; label: string }[] = [
+  { value: "none", label: "不复权" },
+  { value: "qfq", label: "前复权" },
+  { value: "hfq", label: "后复权" },
+];
+
+const RANGE_PRESETS: { label: string; value: () => [Dayjs, Dayjs] }[] = [
+  { label: "近 3 个月", value: () => [dayjs().subtract(3, "month"), dayjs()] },
+  { label: "近 6 个月", value: () => [dayjs().subtract(6, "month"), dayjs()] },
+  { label: "近 1 年", value: () => [dayjs().subtract(1, "year"), dayjs()] },
+  { label: "近 3 年", value: () => [dayjs().subtract(3, "year"), dayjs()] },
+];
+
 function computeMA(bars: DailyBar[], window: number): (number | null)[] {
   const out: (number | null)[] = [];
   let sum = 0;
@@ -42,130 +79,384 @@ function computeMA(bars: DailyBar[], window: number): (number | null)[] {
   return out;
 }
 
+function formatPrice(value: number): string {
+  return value.toFixed(2);
+}
+
+function toneClass(value: number): string {
+  if (value > 0) return "text-up";
+  if (value < 0) return "text-down";
+  return "";
+}
+
 export function KLinePage({ stock, hasDaily }: Props) {
   const router = useRouter();
   const [bars, setBars] = useState<DailyBar[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [adjust, setAdjust] = useState<"none" | "qfq" | "hfq">("none");
+  const [loading, setLoading] = useState(hasDaily);
+  const [adjust, setAdjust] = useState<AdjustMode>("none");
   const [range, setRange] = useState<[Dayjs, Dayjs]>([
     dayjs().subtract(1, "year"),
-    dayjs()
+    dayjs(),
   ]);
-  const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     if (!hasDaily) return;
-    let cancelled = false;
+    const controller = new AbortController();
     setLoading(true);
-    setNote(null);
+    setError(null);
     const params = new URLSearchParams({
       start: range[0].format("YYYY-MM-DD"),
       end: range[1].format("YYYY-MM-DD"),
-      adjust
+      adjust,
     });
-    fetch(`/api/stocks/${stock.code}/daily?${params}`)
-      .then(r => r.json())
-      .then(data => {
-        if (cancelled) return;
-        setBars(data.bars || []);
-        if (data.note) setNote(data.note);
-      })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [stock.code, hasDaily, range, adjust]);
+    void (async () => {
+      try {
+        const response = await fetch(`/api/stocks/${stock.code}/daily?${params.toString()}`, {
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = (await response.json()) as { bars?: DailyBar[] };
+        if (controller.signal.aborted) return;
+        setBars(Array.isArray(data.bars) ? data.bars : []);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        console.error("load daily bars failed:", err);
+        setBars([]);
+        setError(err instanceof Error ? err.message : "未知错误");
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    })();
+    return () => controller.abort();
+  }, [stock.code, hasDaily, range, adjust, reloadKey]);
+
+  const goBackToList = () => {
+    const search = typeof window === "undefined" ? "" : window.location.search;
+    router.push(`/data${search}`);
+  };
+
+  const summary = useMemo(() => {
+    if (bars.length === 0) return null;
+    const first = bars[0];
+    const last = bars[bars.length - 1];
+    const change = last.close - first.close;
+    const changePct = first.close > 0 ? (change / first.close) * 100 : 0;
+    let high = first.high;
+    let low = first.low;
+    for (const bar of bars) {
+      if (bar.high > high) high = bar.high;
+      if (bar.low < low) low = bar.low;
+    }
+    return {
+      lastDate: last.date,
+      lastClose: last.close,
+      change,
+      changePct,
+      high,
+      low,
+    };
+  }, [bars]);
 
   const option = useMemo(() => {
-    const dates = bars.map(b => b.date);
-    const candle = bars.map(b => [b.open, b.close, b.low, b.high]);
-    const volume = bars.map((b) => ({
-      value: b.volume,
-      itemStyle: { color: b.close >= b.open ? "#cf1322" : "#3f8600" }
+    const dates = bars.map((bar) => bar.date);
+    const candle = bars.map((bar) => [bar.open, bar.close, bar.low, bar.high]);
+    const volume = bars.map((bar) => ({
+      value: bar.volume,
+      itemStyle: { color: bar.close >= bar.open ? "#c7382c" : "#16805b" },
     }));
-    const ma = (w: number) => computeMA(bars, w);
+    const ma = (window: number) => computeMA(bars, window);
+    const startZoom = bars.length > 160 ? 50 : 0;
 
     return {
-      title: { text: `${stock.name} (${stock.code})`, left: "center" },
-      tooltip: { trigger: "axis", axisPointer: { type: "cross" } },
-      legend: { data: ["K线", "MA5", "MA10", "MA20", "MA60"], top: 30 },
+      animationDuration: 300,
+      tooltip: {
+        trigger: "axis",
+        axisPointer: { type: "cross", label: { backgroundColor: "#0f4638" } },
+        backgroundColor: "rgba(255, 255, 255, 0.96)",
+        borderColor: "#e1e7e0",
+        textStyle: { color: "#0c1f1a", fontSize: 12 },
+        confine: true,
+      },
+      legend: {
+        data: ["MA5", "MA10", "MA20", "MA60"],
+        top: 6,
+        left: "center",
+        icon: "roundRect",
+        itemWidth: 12,
+        itemHeight: 3,
+        textStyle: { color: "#66766e", fontSize: 12 },
+      },
       axisPointer: { link: [{ xAxisIndex: "all" }] },
       grid: [
-        { left: 60, right: 30, top: 80, height: "55%" },
-        { left: 60, right: 30, top: "72%", height: "18%" }
+        { left: 18, right: 18, top: 44, height: "54%", containLabel: true },
+        { left: 18, right: 18, top: "72%", height: "16%", containLabel: true },
       ],
       xAxis: [
-        { type: "category", data: dates, scale: true, boundaryGap: false, axisLine: { onZero: false }, splitLine: { show: false }, min: "dataMin", max: "dataMax" },
-        { type: "category", data: dates, gridIndex: 1, scale: true, boundaryGap: false, axisLine: { onZero: false }, axisTick: { show: false }, splitLine: { show: false }, min: "dataMin", max: "dataMax" }
+        {
+          type: "category",
+          data: dates,
+          scale: true,
+          boundaryGap: false,
+          axisLine: { lineStyle: { color: "#d9e0d9" } },
+          axisLabel: { color: "#66766e", fontSize: 11 },
+          splitLine: { show: false },
+          min: "dataMin",
+          max: "dataMax",
+        },
+        {
+          type: "category",
+          data: dates,
+          gridIndex: 1,
+          scale: true,
+          boundaryGap: false,
+          axisLine: { lineStyle: { color: "#d9e0d9" } },
+          axisTick: { show: false },
+          axisLabel: { show: false },
+          splitLine: { show: false },
+          min: "dataMin",
+          max: "dataMax",
+        },
       ],
       yAxis: [
-        { scale: true, splitArea: { show: true } },
-        { scale: true, gridIndex: 1, splitNumber: 2, axisLabel: { show: false }, axisLine: { show: false }, axisTick: { show: false }, splitLine: { show: false } }
+        {
+          scale: true,
+          splitArea: { show: false },
+          axisLabel: { color: "#66766e", fontSize: 11 },
+          splitLine: { lineStyle: { color: "#eef1ed" } },
+        },
+        {
+          scale: true,
+          gridIndex: 1,
+          splitNumber: 2,
+          axisLabel: { show: false },
+          axisLine: { show: false },
+          axisTick: { show: false },
+          splitLine: { show: false },
+        },
       ],
       dataZoom: [
-        { type: "inside", xAxisIndex: [0, 1], start: 50, end: 100 },
-        { show: true, xAxisIndex: [0, 1], type: "slider", bottom: 10, start: 50, end: 100 }
+        { type: "inside", xAxisIndex: [0, 1], start: startZoom, end: 100 },
+        {
+          show: true,
+          xAxisIndex: [0, 1],
+          type: "slider",
+          bottom: 8,
+          height: 18,
+          start: startZoom,
+          end: 100,
+          borderColor: "#e1e7e0",
+          fillerColor: "rgba(20, 107, 85, 0.12)",
+          handleStyle: { color: "#146b55" },
+          textStyle: { color: "#66766e", fontSize: 10 },
+        },
       ],
       series: [
-        { name: "K线", type: "candlestick", data: candle },
-        { name: "MA5", type: "line", data: ma(5), smooth: true, lineStyle: { width: 1 }, showSymbol: false },
-        { name: "MA10", type: "line", data: ma(10), smooth: true, lineStyle: { width: 1 }, showSymbol: false },
-        { name: "MA20", type: "line", data: ma(20), smooth: true, lineStyle: { width: 1 }, showSymbol: false },
-        { name: "MA60", type: "line", data: ma(60), smooth: true, lineStyle: { width: 1 }, showSymbol: false },
-        { name: "成交量", type: "bar", xAxisIndex: 1, yAxisIndex: 1, data: volume }
-      ]
+        {
+          name: "K线",
+          type: "candlestick",
+          data: candle,
+          itemStyle: {
+            color: "#c7382c",
+            color0: "#16805b",
+            borderColor: "#c7382c",
+            borderColor0: "#16805b",
+          },
+        },
+        {
+          name: "MA5",
+          type: "line",
+          data: ma(5),
+          smooth: true,
+          showSymbol: false,
+          lineStyle: { width: 1.2, color: "#c79a4b" },
+        },
+        {
+          name: "MA10",
+          type: "line",
+          data: ma(10),
+          smooth: true,
+          showSymbol: false,
+          lineStyle: { width: 1.2, color: "#3d6a86" },
+        },
+        {
+          name: "MA20",
+          type: "line",
+          data: ma(20),
+          smooth: true,
+          showSymbol: false,
+          lineStyle: { width: 1.2, color: "#8a5a9e" },
+        },
+        {
+          name: "MA60",
+          type: "line",
+          data: ma(60),
+          smooth: true,
+          showSymbol: false,
+          lineStyle: { width: 1.2, color: "#9aa7a0" },
+        },
+        {
+          name: "成交量",
+          type: "bar",
+          xAxisIndex: 1,
+          yAxisIndex: 1,
+          data: volume,
+          barMaxWidth: 12,
+        },
+      ],
     };
-  }, [bars, stock]);
+  }, [bars]);
 
-  if (!hasDaily) {
-    return (
-      <Card title={`${stock.name} (${stock.code})`} extra={<Button onClick={() => router.push("/data")}>返回列表</Button>}>
-        <Alert
-          type="warning"
-          showIcon
-          message="暂无数据"
-          description="该股票的日线数据尚未采集。请先在采集管理模块触发日线下载任务。"
-        />
-        <Descriptions style={{ marginTop: 16 }} column={2} size="small">
-          <Descriptions.Item label="代码">{stock.code}</Descriptions.Item>
-          <Descriptions.Item label="名称">{stock.name}</Descriptions.Item>
-          <Descriptions.Item label="市场">{stock.market}</Descriptions.Item>
-          <Descriptions.Item label="行业">{stock.industry ?? "-"}</Descriptions.Item>
-          <Descriptions.Item label="上市日期">{stock.list_date}</Descriptions.Item>
-          <Descriptions.Item label="状态">{stock.status}</Descriptions.Item>
-        </Descriptions>
-      </Card>
-    );
-  }
+  const marketLabel = MARKET_LABELS[stock.market] ?? stock.market;
 
   return (
-    <Card
-      title={`${stock.name} (${stock.code})`}
-      extra={
-        <Space>
-          <DatePicker.RangePicker
-            value={range}
-            onChange={v => v && v[0] && v[1] && setRange([v[0], v[1]])}
-            allowClear={false}
+    <div className="page-stack">
+      <div className="page-head">
+        <div>
+          <div className="stock-heading">
+            <h1 className="page-title">{stock.name}</h1>
+            <span className="stock-code">{stock.code}</span>
+          </div>
+          <div className="stock-tags">
+            <Tag>{marketLabel}</Tag>
+            {stock.industry ? <Tag>{stock.industry}</Tag> : null}
+            <Tag color={stock.status === "在市" ? "green" : "default"}>{stock.status}</Tag>
+            <span className="stock-meta">上市日期 {stock.list_date || "—"}</span>
+          </div>
+        </div>
+        <div className="page-head-actions">
+          <Button icon={<ArrowLeftOutlined />} onClick={goBackToList}>
+            返回列表
+          </Button>
+        </div>
+      </div>
+
+      {!hasDaily ? (
+        <section className="panel">
+          <Alert
+            type="warning"
+            showIcon
+            message="暂无日线数据"
+            description="该股票的日线数据尚未采集，可前往采集管理触发日线下载任务，完成后刷新本页查看。"
           />
-          <Select
-            value={adjust}
-            onChange={setAdjust}
-            style={{ width: 120 }}
-            options={[
-              { value: "none", label: "不复权" },
-              { value: "qfq", label: "前复权" },
-              { value: "hfq", label: "后复权" }
-            ]}
-          />
-          <Button onClick={() => router.push("/data")}>返回列表</Button>
-        </Space>
-      }
-    >
-      {note && <Alert type="info" showIcon message={note} style={{ marginBottom: 12 }} />}
-      {loading ? (
-        <div style={{ textAlign: "center", padding: 80 }}><Spin /></div>
+          <Descriptions
+            className="stock-desc"
+            column={{ xs: 1, sm: 2, md: 3 }}
+            size="small"
+            style={{ marginTop: 16 }}
+          >
+            <Descriptions.Item label="代码">{stock.code}</Descriptions.Item>
+            <Descriptions.Item label="名称">{stock.name}</Descriptions.Item>
+            <Descriptions.Item label="市场">{marketLabel}</Descriptions.Item>
+            <Descriptions.Item label="行业">{stock.industry ?? "—"}</Descriptions.Item>
+            <Descriptions.Item label="上市日期">{stock.list_date || "—"}</Descriptions.Item>
+            <Descriptions.Item label="状态">{stock.status}</Descriptions.Item>
+          </Descriptions>
+        </section>
       ) : (
-        <ReactECharts option={option} style={{ height: 600 }} notMerge={true} lazyUpdate={true} />
+        <>
+          {summary ? (
+            <div className="summary-grid">
+              <div className="summary-cell">
+                <div className="summary-label">最新收盘</div>
+                <div className="summary-value">{formatPrice(summary.lastClose)}</div>
+                <div className="summary-sub">{summary.lastDate}</div>
+              </div>
+              <div className="summary-cell">
+                <div className="summary-label">区间涨跌</div>
+                <div className={`summary-value ${toneClass(summary.change)}`}>
+                  {summary.change > 0 ? "+" : ""}
+                  {formatPrice(summary.change)}
+                </div>
+                <div className={`summary-sub ${toneClass(summary.changePct)}`}>
+                  {summary.changePct > 0 ? "+" : ""}
+                  {summary.changePct.toFixed(2)}%
+                </div>
+              </div>
+              <div className="summary-cell">
+                <div className="summary-label">区间最高</div>
+                <div className="summary-value">{formatPrice(summary.high)}</div>
+                <div className="summary-sub">共 {bars.length} 个交易日</div>
+              </div>
+              <div className="summary-cell">
+                <div className="summary-label">区间最低</div>
+                <div className="summary-value">{formatPrice(summary.low)}</div>
+                <div className="summary-sub">{ADJUST_LABELS[adjust]}</div>
+              </div>
+            </div>
+          ) : null}
+
+          <section className="panel kline-panel">
+            <div className="panel-head kline-toolbar">
+              <div>
+                <h2 className="panel-title">K 线走势</h2>
+                <p className="panel-hint kline-hint">
+                  红涨绿跌，均线为简单移动平均；可拖动底部滑块缩放区间。
+                </p>
+              </div>
+              <div className="filter-bar">
+                <DatePicker.RangePicker
+                  value={range}
+                  onChange={(value) => {
+                    if (value && value[0] && value[1]) setRange([value[0], value[1]]);
+                  }}
+                  allowClear={false}
+                  presets={RANGE_PRESETS}
+                  disabledDate={(current) => current.isAfter(dayjs(), "day")}
+                />
+                <Select
+                  value={adjust}
+                  onChange={setAdjust}
+                  style={{ width: 112 }}
+                  options={ADJUST_OPTIONS}
+                  aria-label="复权方式"
+                />
+                <Button
+                  icon={<ReloadOutlined />}
+                  loading={loading}
+                  onClick={() => setReloadKey((value) => value + 1)}
+                >
+                  刷新
+                </Button>
+              </div>
+            </div>
+
+            {error ? (
+              <Alert
+                type="error"
+                showIcon
+                message="K 线数据加载失败"
+                description={error}
+                style={{ marginBottom: 12 }}
+                action={
+                  <Button size="small" onClick={() => setReloadKey((value) => value + 1)}>
+                    重试
+                  </Button>
+                }
+              />
+            ) : null}
+
+            <Spin spinning={loading}>
+              <div className="kline-chart-wrap">
+                {bars.length > 0 ? (
+                  <ReactECharts
+                    option={option}
+                    className="kline-chart"
+                    style={{ height: "100%", width: "100%" }}
+                    notMerge
+                    lazyUpdate
+                  />
+                ) : !loading && !error ? (
+                  <Empty description="所选区间暂无日线数据" style={{ padding: "70px 0" }} />
+                ) : (
+                  <div className="kline-chart-placeholder" />
+                )}
+              </div>
+            </Spin>
+          </section>
+        </>
       )}
-    </Card>
+    </div>
   );
 }

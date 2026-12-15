@@ -23,9 +23,42 @@ export function useRealtimeWs({ url, onMessage, onAuthFailed }: Options): {
   const attemptRef = useRef(0);
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
+  const onMessageRef = useRef(onMessage);
+  const onAuthFailedRef = useRef(onAuthFailed);
+  onMessageRef.current = onMessage;
+  onAuthFailedRef.current = onAuthFailed;
 
   useEffect(() => {
     mountedRef.current = true;
+    let checkingAuth = false;
+
+    const verifySession = async (): Promise<boolean> => {
+      try {
+        const response = await fetch("/api/auth/me", { credentials: "same-origin" });
+        if (response.status === 401) {
+          onAuthFailedRef.current?.();
+          return true;
+        }
+        if (response.ok) {
+          const payload = (await response.json()) as { user?: unknown };
+          if (!payload.user) {
+            onAuthFailedRef.current?.();
+            return true;
+          }
+        }
+      } catch (err) {
+        console.warn("verify realtime session failed:", err);
+      }
+      return false;
+    };
+
+    const scheduleReconnect = () => {
+      if (!mountedRef.current) return;
+      setStatus("reconnecting");
+      const delay = BACKOFF_MS[Math.min(attemptRef.current, BACKOFF_MS.length - 1)];
+      attemptRef.current += 1;
+      reconnectTimer.current = setTimeout(connect, delay);
+    };
 
     const connect = () => {
       if (!mountedRef.current) return;
@@ -41,24 +74,41 @@ export function useRealtimeWs({ url, onMessage, onAuthFailed }: Options): {
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data) as ServerMessage;
-          onMessage(msg);
-        } catch {
-          /* ignore */
+          onMessageRef.current(msg);
+        } catch (err) {
+          console.warn("invalid realtime message:", err);
         }
       };
       ws.onclose = (ev) => {
         if (!mountedRef.current) return;
-        // Auth failure: cookie expired or revoked. Don't reconnect; let the
-        // caller redirect to /login. Node WS bridge uses HTTP 401 close (1006).
-        if ((ev.code === 1006 || ev.code === 4401) && onAuthFailed) {
+        if (ev.code === 4401) {
           setStatus("closed");
-          onAuthFailed();
+          onAuthFailedRef.current?.();
           return;
         }
-        setStatus("reconnecting");
-        const delay = BACKOFF_MS[Math.min(attemptRef.current, BACKOFF_MS.length - 1)];
-        attemptRef.current += 1;
-        reconnectTimer.current = setTimeout(connect, delay);
+        // 1006 covers both an expired session (HTTP 401 before upgrade) and a
+        // transient network/server outage. Only redirect when the session is
+        // really gone; otherwise keep reconnecting with backoff.
+        if (ev.code === 1006 && onAuthFailedRef.current && !checkingAuth) {
+          checkingAuth = true;
+          void verifySession()
+            .then((isUnauthorized) => {
+              checkingAuth = false;
+              if (!mountedRef.current) return;
+              if (isUnauthorized) {
+                setStatus("closed");
+                return;
+              }
+              scheduleReconnect();
+            })
+            .catch((err) => {
+              checkingAuth = false;
+              console.warn("verify realtime session failed:", err);
+              scheduleReconnect();
+            });
+          return;
+        }
+        scheduleReconnect();
       };
       ws.onerror = () => {
         ws.close();
@@ -72,7 +122,7 @@ export function useRealtimeWs({ url, onMessage, onAuthFailed }: Options): {
       if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
       wsRef.current?.close();
     };
-  }, [url, onMessage, onAuthFailed]);
+  }, [url]);
 
   const send = (msg: ClientMessage) => {
     const ws = wsRef.current;
