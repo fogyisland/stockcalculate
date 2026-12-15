@@ -5,6 +5,8 @@ import time
 import pandas as pd
 import akshare as ak
 
+from net_proxy import configure_network
+
 
 DATA_DIR = Path("data")
 CSV_PATH = DATA_DIR / "stock_list.csv"
@@ -89,6 +91,7 @@ def save(df: pd.DataFrame) -> None:
 
 
 def main() -> None:
+    configure_network("stock-list")
     parts = [fetch_sh(), fetch_sz(), fetch_bj()]
     df = pd.concat(parts, ignore_index=True)
     df = normalize(df)

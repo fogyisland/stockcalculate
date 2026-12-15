@@ -12,6 +12,9 @@ from pathlib import Path
 import baostock as bs
 import pandas as pd
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from net_proxy import configure_network  # noqa: E402
+
 
 def _full_code(code: str) -> str:
     """Look up market prefix in stock_list.parquet; default to sh if missing."""
@@ -53,6 +56,7 @@ def main():
 
     full_code = _full_code(code)
 
+    configure_network("fetch-adjust-factors")
     lg = bs.login()
     if lg.error_code != "0":
         print(f"login failed: {lg.error_msg}", file=sys.stderr)

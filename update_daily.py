@@ -17,6 +17,8 @@ from pathlib import Path
 import baostock as bs
 import pandas as pd
 
+from net_proxy import configure_network
+
 ROOT = Path("data")
 LIST_PATH = ROOT / "stock_list.parquet"
 DAILY_DIR = ROOT / "daily"
@@ -243,6 +245,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+    configure_network("daily-update")
     # 必须在 baostock login 之前设置，否则连接建立阶段的挂起不受控。
     socket.setdefaulttimeout(args.timeout)
     DAILY_DIR.mkdir(parents=True, exist_ok=True)

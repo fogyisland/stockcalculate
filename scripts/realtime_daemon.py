@@ -15,13 +15,18 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sys
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import akshare as ak
 import pandas as pd
 import websockets
 from websockets.asyncio.server import serve, ServerConnection
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from net_proxy import configure_network  # noqa: E402
 
 from realtime_protocol import (
     AKSHARE_COL_MAP,
@@ -187,6 +192,7 @@ class QuoteDaemon:
 
 
 async def main() -> None:
+    configure_network("realtime-daemon")
     daemon = QuoteDaemon()
     async with serve(daemon.handle, WS_HOST, WS_PORT):
         log.info("daemon listening on ws://%s:%d", WS_HOST, WS_PORT)

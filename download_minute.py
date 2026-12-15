@@ -5,6 +5,8 @@ import time
 import pandas as pd
 import akshare as ak
 
+from net_proxy import configure_network
+
 
 ROOT = Path("data")
 LIST_PATH = ROOT / "stock_list.parquet"
@@ -92,6 +94,7 @@ def append_log(text: str) -> None:
 
 
 def main() -> None:
+    configure_network("download-minute")
     MINUTE_DIR.mkdir(parents=True, exist_ok=True)
     codes = load_codes()
     progress = load_progress()

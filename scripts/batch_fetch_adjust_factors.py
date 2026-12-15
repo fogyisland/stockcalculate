@@ -15,6 +15,9 @@ from pathlib import Path
 import baostock as bs
 import pandas as pd
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from net_proxy import configure_network  # noqa: E402
+
 
 DATA_DIR = Path("data")
 DAILY_DIR = DATA_DIR / "daily"
@@ -86,6 +89,7 @@ def main():
         codes = codes[:limit]
     print(f"target: {len(codes)} stocks", flush=True)
 
+    configure_network("batch-adjust-factors")
     lg = bs.login()
     if lg.error_code != "0":
         print(f"login failed: {lg.error_msg}", file=sys.stderr, flush=True)

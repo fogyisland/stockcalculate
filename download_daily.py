@@ -5,6 +5,8 @@ import time
 import pandas as pd
 import baostock as bs
 
+from net_proxy import configure_network
+
 
 ROOT = Path("data")
 LIST_PATH = ROOT / "stock_list.parquet"
@@ -67,6 +69,7 @@ def append_log(text: str) -> None:
 
 def main() -> None:
     DAILY_DIR.mkdir(parents=True, exist_ok=True)
+    configure_network("download-daily")
     bs.login()
     try:
         codes = load_codes()

@@ -43,8 +43,12 @@ from pathlib import Path
 
 import requests
 
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from net_proxy import configure_network  # noqa: E402
 from factor_pipeline.db import executemany, query  # noqa: E402
 from factor_pipeline.sentiment import score_text  # noqa: E402
 
@@ -621,4 +625,5 @@ def _scrape_cli():
 
 
 if __name__ == "__main__":
+    configure_network("factor_pipeline.guba_scraper")
     _scrape_cli()

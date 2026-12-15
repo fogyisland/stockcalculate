@@ -30,8 +30,12 @@ from pathlib import Path
 import akshare as ak
 import pandas as pd
 
+_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from net_proxy import configure_network  # noqa: E402
 from factor_pipeline.announcement_classifier import classify  # noqa: E402
 from factor_pipeline.db import execute, executemany, query  # noqa: E402
 
@@ -834,6 +838,7 @@ _CLI = {
 if __name__ == "__main__":
     import argparse
 
+    configure_network("factor_pipeline.ingest")
     ap = argparse.ArgumentParser()
     ap.add_argument("which", choices=sorted(_CLI.keys()))
     ap.add_argument(

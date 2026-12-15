@@ -22,6 +22,13 @@ import logging
 import sys
 import traceback
 from datetime import datetime, timedelta
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from net_proxy import configure_network  # noqa: E402
 
 logging.basicConfig(
     level=logging.INFO,
@@ -203,6 +210,7 @@ def main() -> int:
         print(f"unknown command: {cmd}", file=sys.stderr)
         return 2
 
+    configure_network(f"factor_pipeline.{cmd}")
     try:
         fn()
     except Exception as exc:  # noqa: BLE001 - log and surface non-zero exit
