@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev -p 9001",
+    "dev": "tsx server.ts --dev",
     "build": "next build",
-    "start": "next start -p 9001",
+    "start": "tsx server.ts --prod",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:seed": "tsx prisma/seed.ts",
@@ -14,8 +14,7 @@
     "test": "tsx --test src/lib/meihua/__tests__/divine.smoke.ts src/lib/meihua/__tests__/industry-element.smoke.ts && python ../scripts/realtime_protocol_test.py && python ../scripts/net_proxy_test.py",
     "validate": "npm run lint && npm run tsc && npm test",
     "prebuild": "npm run validate",
-    "realtime": "tsx src/realtime-server/server.ts",
-    "dev:all": "concurrently -n next,ws,py -c blue,green,yellow \"npm run dev\" \"npm run realtime\" \"python ../scripts/realtime_daemon.py\""
+    "dev:all": "concurrently -n app,py -c blue,green \"npm run dev\" \"python ../scripts/realtime_daemon.py\""
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

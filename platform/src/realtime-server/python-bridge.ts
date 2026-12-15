@@ -6,8 +6,13 @@
 import WebSocket from "ws";
 import type { ClientMessage, ServerMessage } from "./types";
 
-const PYTHON_WS_URL = process.env.PYTHON_WS_URL ?? "ws://localhost:8765";
+const PYTHON_WS_URL_DEFAULT = "ws://localhost:8765";
 const RECONNECT_DELAY_MS = 10_000;
+
+function resolvePythonWsUrl(): string {
+  const configured = process.env.PYTHON_WS_URL?.trim();
+  return configured && configured.length > 0 ? configured : PYTHON_WS_URL_DEFAULT;
+}
 
 export type QuoteHandler = (msg: ServerMessage) => void;
 
@@ -41,7 +46,7 @@ export class PythonBridge {
 
   private connect(): void {
     try {
-      this.ws = new WebSocket(PYTHON_WS_URL);
+      this.ws = new WebSocket(resolvePythonWsUrl());
     } catch (e) {
       console.warn("[python-bridge] failed to construct WS:", e);
       this.scheduleReconnect();

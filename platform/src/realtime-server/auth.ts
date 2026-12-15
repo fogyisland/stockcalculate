@@ -1,7 +1,7 @@
 /**
  * Validate session cookies against the same Prisma database as Next.js.
- * The realtime-server is a separate process, so it needs its own PrismaClient
- * (still pointed at the same MySQL via DATABASE_URL).
+ * The realtime runtime is mounted inside the Next.js HTTP server process, but
+ * keeps its own PrismaClient instead of depending on request-scoped helpers.
  */
 import type { PrismaClient } from "@prisma/client";
 

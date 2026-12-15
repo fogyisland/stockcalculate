@@ -19,9 +19,9 @@ import {
 } from "@ant-design/icons";
 import { useRealtimeWs } from "@/lib/use-realtime-ws";
 import { RealtimeQuoteRow } from "@/components/RealtimeQuoteRow";
+import { REALTIME_WS_PATH } from "@/realtime-server/paths";
 import type { Quote, ServerMessage } from "@/realtime-server/types";
 
-const WS_PORT = 9003;
 const MAX_WATCHLIST = 200;
 const SEARCH_DEBOUNCE_MS = 250;
 const DEFAULTS_BATCH_SIZE = 5;
@@ -29,9 +29,9 @@ const DEFAULTS_BATCH_SIZE = 5;
 function resolveWsUrl(): string {
   const configured = process.env.NEXT_PUBLIC_REALTIME_WS_URL?.trim();
   if (configured) return configured;
-  if (typeof window === "undefined") return `ws://localhost:${WS_PORT}`;
+  if (typeof window === "undefined") return `ws://localhost:9001${REALTIME_WS_PATH}`;
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${window.location.hostname}:${WS_PORT}`;
+  return `${protocol}//${window.location.host}${REALTIME_WS_PATH}`;
 }
 
 interface StockSearchHit {
