@@ -13,8 +13,21 @@ import { CronExpressionParser } from "cron-parser";
 import { REPORT_TYPES, REPORT_TYPE_LABEL } from "@/lib/report-types";
 import type { ReportType } from "@/types/reports";
 
+interface ScheduleParams {
+  codes?: string[];
+  query?: Record<string, unknown>;
+  ownerUserId?: string;
+  date?: string;
+}
+
+interface ScheduleRequestBody {
+  type?: ReportType;
+  cron?: string;
+  params: Record<string, unknown>;
+}
+
 interface Props {
-  editing: { id: number; type: ReportType; cron: string | null; params: any } | null;
+  editing: { id: number; type: ReportType; cron: string | null; params: ScheduleParams } | null;
   onClose: () => void;
   onSaved: () => void;
 }
@@ -58,7 +71,7 @@ export function ScheduleFormModal({ editing, onClose, onSaved }: Props) {
     }
     setSaving(true);
 
-    const params: any = { type };
+    const params: Record<string, unknown> = { type };
     if (type === "stock_research") {
       if (codes.length === 0 || codes.length > 10) {
         message.error("请选 1-10 个股票代码");
@@ -102,7 +115,7 @@ export function ScheduleFormModal({ editing, onClose, onSaved }: Props) {
     try {
       const url = editing ? `/api/admin/reports/${editing.id}` : "/api/admin/reports";
       const method = editing ? "PATCH" : "POST";
-      const body: any = { params };
+      const body: ScheduleRequestBody = { params };
       if (!editing) {
         body.type = type;
         body.cron = cron;
@@ -120,7 +133,7 @@ export function ScheduleFormModal({ editing, onClose, onSaved }: Props) {
       }
       message.success("已保存");
       onSaved();
-    } catch (e) {
+    } catch {
       message.error("网络错误");
     } finally {
       setSaving(false);

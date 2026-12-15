@@ -15,6 +15,13 @@ import { ScheduleFormModal } from "./ScheduleFormModal";
 import { REPORT_TYPE_LABEL } from "@/lib/report-types";
 import type { ReportType } from "@/types/reports";
 
+interface ScheduleParams {
+  codes?: string[];
+  query?: Record<string, unknown>;
+  ownerUserId?: string;
+  date?: string;
+}
+
 interface JobRow {
   id: number;
   type: ReportType;
@@ -26,7 +33,7 @@ interface JobRow {
   scheduledAt: string | null;
   finishedAt: string | null;
   createdAt: string;
-  params: any;
+  params: ScheduleParams;
 }
 
 export function SchedulesPage() {

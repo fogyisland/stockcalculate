@@ -1,9 +1,15 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { requirePermission } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiHandler } from "@/lib/api-error";
 
 export const runtime = "nodejs";
+
+function readParamsType(params: unknown): string | null {
+  if (!params || typeof params !== "object" || Array.isArray(params)) return null;
+  const type = (params as Record<string, unknown>).type;
+  return typeof type === "string" ? type : null;
+}
 
 export const GET = apiHandler<{ id: string }>(async (_req, { params }) => {
   await requirePermission("report:export");
@@ -21,7 +27,7 @@ export const GET = apiHandler<{ id: string }>(async (_req, { params }) => {
   return NextResponse.json({
     report: {
       id: job.id,
-      type: (job.params as any)?.type ?? null,
+      type: readParamsType(job.params),
       status: job.status,
       cron: job.cron,
       artifactSize: job.artifactSize,

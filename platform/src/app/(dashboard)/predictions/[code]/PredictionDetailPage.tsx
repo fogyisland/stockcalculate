@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { Card, Col, Row, Space, Table, Tag, Typography } from "antd";
+import { Card, Space, Table, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 
 interface PredictionHistoryRow {

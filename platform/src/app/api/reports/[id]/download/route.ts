@@ -1,6 +1,7 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { promises as fs, createReadStream } from "fs";
 import path from "path";
+import { Readable } from "stream";
 import { requirePermission } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiHandler } from "@/lib/api-error";
@@ -53,9 +54,8 @@ export const GET = apiHandler<{ id: string }>(async (req, { params }) => {
   }
 
   const filename = `${id}.${path.extname(targetPath).slice(1)}`;
-  const stream = createReadStream(targetPath);
-  // @ts-ignore — NextResponse 接受 NodeJS.ReadStream as body
-  return new NextResponse(stream as any, {
+  const webStream = Readable.toWeb(createReadStream(targetPath)) as ReadableStream<Uint8Array>;
+  return new NextResponse(webStream, {
     status: 200,
     headers: {
       "Content-Type": targetMime,

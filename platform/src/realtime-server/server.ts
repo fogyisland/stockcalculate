@@ -15,8 +15,8 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { validateSessionCookie } from "./auth";
 import { SubscriptionManager } from "./subscription-manager";
 import { PythonBridge } from "./python-bridge";
-import { isTradingTime, nowShanghaiMs } from "@/lib/is-trading-time";
-import type { ClientMessage, ServerMessage, Quote } from "./types";
+import { isTradingTime } from "@/lib/is-trading-time";
+import type { ClientMessage, ServerMessage } from "./types";
 
 const PORT = Number(process.env.REALTIME_PORT ?? 9002);
 const log = {

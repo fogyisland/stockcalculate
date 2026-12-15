@@ -1,11 +1,13 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { promises as fs } from "fs";
 import { CronExpressionParser } from "cron-parser";
+import type { Prisma } from "@prisma/client";
 import { requirePermission } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { REPORT_TYPES } from "@/lib/report-types";
 import { validateReportParams } from "@/lib/report-params";
 import { apiHandler } from "@/lib/api-error";
+import type { ReportType } from "@/types/reports";
 
 export const runtime = "nodejs";
 
@@ -44,7 +46,7 @@ export const PATCH = apiHandler<{ id: string }>(async (req, { params }) => {
     return NextResponse.json({ error: "cron or params required" }, { status: 400 });
   }
 
-  const data: any = {};
+  const data: Prisma.CollectionJobUpdateInput = {};
   if (body.cron !== undefined) {
     if (typeof body.cron !== "string" || body.cron.length === 0 || body.cron.length > 100) {
       return NextResponse.json({ error: "invalid cron expression" }, { status: 400 });
@@ -58,11 +60,11 @@ export const PATCH = apiHandler<{ id: string }>(async (req, { params }) => {
     data.scheduledAt = CronExpressionParser.parse(body.cron).next().toDate();
   }
   if (body.params !== undefined) {
-    const type = (job.params as any)?.type;
-    if (!type || !REPORT_TYPES.includes(type as any)) {
+    const type = readParamsType(job.params);
+    if (!type || !REPORT_TYPES.includes(type)) {
       return NextResponse.json({ error: "stored params invalid" }, { status: 400 });
     }
-    const validated = validateReportParams(type as any, body.params);
+    const validated = validateReportParams(type, body.params);
     if (!validated.ok) {
       return NextResponse.json({ error: "invalid params", field: validated.field }, { status: 400 });
     }
@@ -83,7 +85,7 @@ export const PATCH = apiHandler<{ id: string }>(async (req, { params }) => {
         }
       }
     }
-    data.params = validated.value;
+    data.params = validated.value as unknown as Prisma.InputJsonValue;
   }
 
   const updated = await prisma.collectionJob.update({ where: { id }, data });
@@ -119,11 +121,18 @@ export const DELETE = apiHandler<{ id: string }>(async (_req, { params }) => {
   return NextResponse.json({ deleted: true });
 });
 
-function toRecord(row: any) {
+function readParamsType(raw: unknown): ReportType | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const type = (raw as Record<string, unknown>).type;
+  if (typeof type !== "string") return null;
+  return (REPORT_TYPES as readonly string[]).includes(type) ? (type as ReportType) : null;
+}
+
+function toRecord(row: Prisma.CollectionJobGetPayload<object>) {
   return {
     id: row.id,
     taskName: row.taskName,
-    type: (row.params as any)?.type ?? null,
+    type: readParamsType(row.params),
     status: row.status,
     trigger: row.trigger,
     cron: row.cron,

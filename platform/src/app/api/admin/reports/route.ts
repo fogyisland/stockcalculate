@@ -1,12 +1,23 @@
 import { NextRequest, NextResponse } from "next/server";
 import { CronExpressionParser } from "cron-parser";
+import type { Prisma } from "@prisma/client";
 import { requirePermission } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { REPORT_TYPES } from "@/lib/report-types";
 import { validateReportParams } from "@/lib/report-params";
 import { apiHandler } from "@/lib/api-error";
+import type { ReportType } from "@/types/reports";
 
 export const runtime = "nodejs";
+
+type ReportJobRow = Prisma.CollectionJobGetPayload<object>;
+
+function readParamsType(params: unknown): ReportType | null {
+  if (!params || typeof params !== "object" || Array.isArray(params)) return null;
+  const type = (params as Record<string, unknown>).type;
+  if (typeof type !== "string") return null;
+  return (REPORT_TYPES as readonly string[]).includes(type) ? (type as ReportType) : null;
+}
 
 // A row is a legitimate admin-visible report if it has a recognized
 // type (in REPORT_TYPES) or is a pre-Phase-11 row whose params were
@@ -34,7 +45,7 @@ export const GET = apiHandler(async (req: NextRequest) => {
     orderBy: { id: "desc" },
   });
   const adminVisible = all.filter(j => isAdminReportType(j.params));
-  const filtered = type ? adminVisible.filter(j => (j.params as any)?.type === type) : adminVisible;
+  const filtered = type ? adminVisible.filter(j => readParamsType(j.params) === type) : adminVisible;
   const total = filtered.length;
   const skip = (page - 1) * limit;
   const jobs = filtered.slice(skip, skip + limit);
@@ -57,9 +68,10 @@ export const POST = apiHandler(async (req: NextRequest) => {
   }
 
   const type = body.type;
-  if (!type || !REPORT_TYPES.includes(type as any)) {
+  if (!type || !(REPORT_TYPES as readonly string[]).includes(type)) {
     return NextResponse.json({ error: "unknown report type" }, { status: 400 });
   }
+  const reportType = type as ReportType;
   const cron = body.cron;
   if (typeof cron !== "string" || cron.length === 0 || cron.length > 100) {
     return NextResponse.json({ error: "invalid cron expression" }, { status: 400 });
@@ -70,7 +82,7 @@ export const POST = apiHandler(async (req: NextRequest) => {
     return NextResponse.json({ error: "invalid cron expression" }, { status: 400 });
   }
 
-  const validated = validateReportParams(type as any, body.params);
+  const validated = validateReportParams(reportType, body.params);
   if (!validated.ok) {
     return NextResponse.json({ error: "invalid params", field: validated.field }, { status: 400 });
   }
@@ -106,18 +118,18 @@ export const POST = apiHandler(async (req: NextRequest) => {
       cron,
       scheduledAt: CronExpressionParser.parse(cron).next().toDate(),
       logTail: "",
-      params: validated.value as any,
+      params: validated.value as unknown as Prisma.InputJsonValue,
     },
   });
 
   return NextResponse.json({ job: toRecord(job) }, { status: 201 });
 });
 
-function toRecord(row: any) {
+function toRecord(row: ReportJobRow) {
   return {
     id: row.id,
     taskName: row.taskName,
-    type: (row.params as any)?.type ?? null,
+    type: readParamsType(row.params),
     status: row.status,
     trigger: row.trigger,
     cron: row.cron,
@@ -133,6 +145,6 @@ function toRecord(row: any) {
   };
 }
 
-function toSummary(row: any) {
+function toSummary(row: ReportJobRow) {
   return { ...toRecord(row), createdBy: null };
 }

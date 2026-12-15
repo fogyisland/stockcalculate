@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { apiHandler, BadRequestError } from "@/lib/api-error";
+import { apiHandler } from "@/lib/api-error";
 import type { FactorAnalysisListResponse } from "@/lib/factor-analysis-types";
 
 export const runtime = "nodejs";

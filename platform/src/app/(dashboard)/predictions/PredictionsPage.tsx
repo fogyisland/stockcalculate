@@ -150,7 +150,7 @@ export function PredictionsPage() {
         )}
         {!error && rows.length === 0 && !loading && (
           <Typography.Text type="secondary">
-            暂无预测数据。可尝试点击"刷新"拉取最新结果，或前往
+            暂无预测数据。可尝试点击「刷新」拉取最新结果，或前往
             <Link href="/admin/predictions/operations">触发操作</Link>
             手动重跑训练。
           </Typography.Text>

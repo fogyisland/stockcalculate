@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { Card, Table, Tabs, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { REPORT_TYPES, REPORT_TYPE_LABEL, REPORT_TYPE_MIME } from "@/lib/report-types";
+import { REPORT_TYPES, REPORT_TYPE_LABEL } from "@/lib/report-types";
 import type { ReportType } from "@/types/reports";
 
 interface ReportRow {
@@ -20,21 +20,27 @@ export function ReportsBrowsePage() {
   const [rows, setRows] = useState<ReportRow[]>([]);
   const [loading, setLoading] = useState(false);
 
-  async function load() {
-    setLoading(true);
-    try {
-      const url = tab === "all"
-        ? "/api/reports?limit=100"
-        : `/api/reports?type=${tab}&limit=100`;
-      const res = await fetch(url);
-      const data = await res.json();
-      setRows(data.reports ?? []);
-    } finally {
-      setLoading(false);
+  useEffect(() => {
+    let cancelled = false;
+    async function fetchReports() {
+      setLoading(true);
+      try {
+        const url = tab === "all"
+          ? "/api/reports?limit=100"
+          : `/api/reports?type=${tab}&limit=100`;
+        const res = await fetch(url);
+        const data = await res.json();
+        if (!cancelled) setRows(data.reports ?? []);
+      } catch (err) {
+        console.error("failed to load reports:", err);
+        if (!cancelled) setRows([]);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
     }
-  }
-
-  useEffect(() => { void load(); }, [tab]);
+    void fetchReports();
+    return () => { cancelled = true; };
+  }, [tab]);
 
   const columns: ColumnsType<ReportRow> = [
     { title: "ID", dataIndex: "id", width: 60 },

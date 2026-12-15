@@ -77,7 +77,7 @@ export function KLinePage({ stock, hasDaily }: Props) {
   const option = useMemo(() => {
     const dates = bars.map(b => b.date);
     const candle = bars.map(b => [b.open, b.close, b.low, b.high]);
-    const volume = bars.map((b, i) => ({
+    const volume = bars.map((b) => ({
       value: b.volume,
       itemStyle: { color: b.close >= b.open ? "#cf1322" : "#3f8600" }
     }));

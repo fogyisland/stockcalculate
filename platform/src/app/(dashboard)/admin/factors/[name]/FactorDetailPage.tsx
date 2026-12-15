@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { Card, Col, Row, Statistic, Spin, Alert, message } from "antd";
+import { Card, Col, Row, Statistic, Spin, Alert } from "antd";
 import { useRouter } from "next/navigation";
 import FactorIcSeriesChart from "@/components/(dashboard)/FactorIcSeriesChart";
 import FactorDecileChart from "@/components/(dashboard)/FactorDecileChart";

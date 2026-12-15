@@ -2,6 +2,15 @@ import { promises as fs } from "fs";
 import { spawn } from "child_process";
 import path from "path";
 import { DuckDBInstance } from "@duckdb/node-api";
+import type { DuckDBConnection } from "@duckdb/node-api";
+
+type SqlParam = string | number | boolean | bigint | null;
+
+type StockRow = Record<string, unknown>;
+
+type GlobalWithDataService = typeof globalThis & {
+  __dataServiceState?: DataServiceInternal;
+};
 
 const DATA_DIR = path.resolve(process.cwd(), "..", "data");
 const STOCK_LIST_PATH = path.join(DATA_DIR, "stock_list.parquet");
@@ -117,7 +126,7 @@ export interface ScreenRow {
 
 interface DataServiceInternal {
   instance: DuckDBInstance;
-  conn: any;
+  conn: DuckDBConnection;
   dailyFiles: Set<string>;
   /** Codes for which a `daily_<code>` view has already been created on `conn`. */
   registeredDaily: Set<string>;
@@ -141,7 +150,7 @@ export class DataService {
   async init(): Promise<void> {
     if (this.state) return;
 
-    const cached = (globalThis as any).__dataServiceState as DataServiceInternal | undefined;
+    const cached = (globalThis as GlobalWithDataService).__dataServiceState;
     if (cached) {
       this.state = cached;
       return;
@@ -166,7 +175,7 @@ export class DataService {
           if (CODE_RE.test(code)) dailyFiles.add(code);
         }
       }
-    } catch (e) {
+    } catch {
       console.warn("daily dir not found:", DAILY_DIR);
     }
 
@@ -178,7 +187,7 @@ export class DataService {
       registeredAdjust: new Set<string>(),
       registeredMinute: new Set<string>()
     };
-    (globalThis as any).__dataServiceState = this.state;
+    (globalThis as GlobalWithDataService).__dataServiceState = this.state;
     console.log(`DataService.init done: stock_list + ${dailyFiles.size} daily files cached`);
   }
 
@@ -192,16 +201,16 @@ export class DataService {
        FROM stock_list WHERE code = $1 LIMIT 1`,
       [code]
     );
-    const rows = reader.getRowObjects() as any[];
+    const rows = reader.getRowObjects() as StockRow[];
     if (rows.length === 0) return null;
     const r = rows[0];
     return {
-      code: r.code,
-      name: r.name,
+      code: String(r.code),
+      name: String(r.name),
       market: this.normalizeMarket(r.market),
-      industry: r.industry,
+      industry: r.industry == null ? null : String(r.industry),
       list_date: this.normalizeDate(r.list_date),
-      status: r.status
+      status: String(r.status)
     };
   }
 
@@ -211,7 +220,7 @@ export class DataService {
     const { conn } = this.state;
 
     const conditions: string[] = [];
-    const params: any[] = [];
+    const params: SqlParam[] = [];
     if (filter.market) {
       // Parquet stores Chinese market names ("上交所"...), while the API/UI uses
       // the canonical "SH"/"SZ"/"BJ" codes. Match either form so the filter works
@@ -231,7 +240,7 @@ export class DataService {
       `SELECT COUNT(*) AS n FROM stock_list ${where}`,
       params
     );
-    const total = Number((totalReader.getRowObjects() as any[])[0].n);
+    const total = Number((totalReader.getRowObjects() as Record<string, unknown>[])[0].n);
 
     const pageReader = await conn.runAndReadAll(
       `SELECT code, name, market, industry, list_date, status
@@ -241,13 +250,13 @@ export class DataService {
       params
     );
 
-    const items = (pageReader.getRowObjects() as any[]).map(r => ({
-      code: r.code,
-      name: r.name,
+    const items = (pageReader.getRowObjects() as StockRow[]).map(r => ({
+      code: String(r.code),
+      name: String(r.name),
       market: this.normalizeMarket(r.market),
-      industry: r.industry,
+      industry: r.industry == null ? null : String(r.industry),
       list_date: this.normalizeDate(r.list_date),
-      status: r.status
+      status: String(r.status)
     }));
 
     return { items, total };
@@ -276,7 +285,7 @@ export class DataService {
     if (typeof raw === "string") return raw;
     if (raw instanceof Date) return raw.toISOString().slice(0, 10);
     // DuckDBTimestampNanosecondsValue shape: { nanos: bigint }
-    const nanos = (raw as any)?.nanos;
+    const nanos = (raw as { nanos?: bigint | number } | null)?.nanos;
     // Divide in bigint: nanosecond counts for modern dates exceed Number's
     // 53-bit safe range, so Number(nanos) first would be lossy.
     if (typeof nanos === "bigint") {
@@ -313,7 +322,7 @@ export class DataService {
     await this.ensureDailyView(code);
 
     const conditions: string[] = ["1=1"];
-    const params: any[] = [];
+    const params: SqlParam[] = [];
     // `date` is TIMESTAMP_NS in the parquet; cast the YYYY-MM-DD bounds so the
     // comparison is timestamp-vs-timestamp rather than relying on implicit casts.
     if (opts.start) {
@@ -350,7 +359,7 @@ export class DataService {
            ORDER BY d.date`,
           params
         );
-        return (reader.getRowObjects() as any[]).map(r => {
+        return (reader.getRowObjects() as Record<string, unknown>[]).map(r => {
           const cur = Number(r.cur);
           const ratio = opts.adjust === "qfq" ? latestFactor / cur : cur;
           return {
@@ -373,7 +382,7 @@ export class DataService {
       params
     );
 
-    return (reader.getRowObjects() as any[]).map(r => ({
+    return (reader.getRowObjects() as Record<string, unknown>[]).map(r => ({
       // date arrives as DuckDBTimestampNanosecondsValue, not a string.
       date: this.normalizeDate(r.date),
       open: Number(r.open),
@@ -427,7 +436,7 @@ export class DataService {
     }
 
     const conditions: string[] = [];
-    const params: any[] = [];
+    const params: SqlParam[] = [];
     if (date) {
       // The `day` column is a string like "2026-06-11 11:25:00", so we compare
       // by substring on the date prefix. This avoids depending on implicit
@@ -444,7 +453,7 @@ export class DataService {
       params
     );
 
-    return (reader.getRowObjects() as any[]).map(r => ({
+    return (reader.getRowObjects() as Record<string, unknown>[]).map(r => ({
       datetime: String(r.day),
       open: Number(r.open),
       high: Number(r.high),
@@ -495,7 +504,7 @@ export class DataService {
     const stockListPath = "../data/stock_list.parquet";
 
     const conditions: string[] = [];
-    const params: any[] = [];
+    const params: SqlParam[] = [];
 
     if (filter.market) {
       // stock_list.market stores Chinese names; match the canonical form too.
@@ -602,7 +611,7 @@ export class DataService {
     `;
 
     const reader = await conn.runAndReadAll(sql, params);
-    const rows = reader.getRowObjects() as any[];
+    const rows = reader.getRowObjects() as Record<string, unknown>[];
 
     // COUNT(*) OVER () returns the same value on every row. When the result
     // is empty the window function has no row to attach to, so total is 0 —
@@ -671,7 +680,7 @@ export class DataService {
     const progressPath = path.join(dirAbs, "_progress.parquet").replace(/\\/g, "/");
 
     try {
-      await (fs as any).access(path.join(dirAbs, "_progress.parquet"));
+      await fs.access(path.join(dirAbs, "_progress.parquet"));
     } catch {
       return { done: 0, total: 0, failed: 0, sample: [] };
     }
@@ -760,7 +769,7 @@ export class DataService {
       const reader = await conn.runAndReadAll(
         `SELECT date, factor FROM read_parquet('${fileForDuck}') ORDER BY date`
       );
-      return (reader.getRowObjects() as any[]).map(r => ({
+      return (reader.getRowObjects() as Record<string, unknown>[]).map(r => ({
         date: String(r.date).slice(0, 10),
         factor: Number(r.factor)
       }));
@@ -797,7 +806,7 @@ export class DataService {
     const reader = await conn.runAndReadAll(
       `SELECT date, factor FROM read_parquet('${fileForDuck}') ORDER BY date`
     );
-    return (reader.getRowObjects() as any[]).map(r => ({
+    return (reader.getRowObjects() as Record<string, unknown>[]).map(r => ({
       date: String(r.date).slice(0, 10),
       factor: Number(r.factor)
     }));

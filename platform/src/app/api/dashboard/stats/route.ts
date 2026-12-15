@@ -8,6 +8,14 @@ import { prisma } from "@/lib/prisma";
 
 export const runtime = "nodejs";
 
+type DuckDbReader = {
+  getRowObjects: () => Record<string, unknown>[];
+};
+
+type DuckDbConnection = {
+  runAndReadAll: (sql: string) => Promise<DuckDbReader>;
+};
+
 interface MarketBreakdown {
   sh: number;
   sz: number;
@@ -36,7 +44,7 @@ async function countAdjustFactors(): Promise<number> {
   }
 }
 
-async function queryMaxDay(conn: { runAndReadAll: Function }, pattern: string): Promise<string | null> {
+async function queryMaxDay(conn: DuckDbConnection, pattern: string): Promise<string | null> {
   try {
     const reader = await conn.runAndReadAll(
       `SELECT MAX(day) AS last FROM read_parquet('${pattern}')`
@@ -51,7 +59,7 @@ async function queryMaxDay(conn: { runAndReadAll: Function }, pattern: string): 
   }
 }
 
-async function getMarketBreakdown(conn: { runAndReadAll: Function }): Promise<MarketBreakdown> {
+async function getMarketBreakdown(conn: DuckDbConnection): Promise<MarketBreakdown> {
   const fallback: MarketBreakdown = { sh: 0, sz: 0, bj: 0 };
   try {
     const reader = await conn.runAndReadAll(
@@ -83,7 +91,7 @@ export async function GET() {
     await dataService.init();
     // Access the internal singleton connection. `dataService` keeps a single
     // conn open; we share it here to avoid spawning one per request.
-    const conn = (dataService as unknown as { state: { conn: { runAndReadAll: Function } } }).state.conn;
+    const conn = (dataService as unknown as { state: { conn: DuckDbConnection } }).state.conn;
 
     const dataDir = path.resolve(process.cwd(), "..", "data").replace(/\\/g, "/");
     const lastDailyDate = await queryMaxDay(conn, `${dataDir}/daily/*.parquet`);

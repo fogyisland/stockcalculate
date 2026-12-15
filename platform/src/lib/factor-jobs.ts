@@ -21,6 +21,7 @@
 // scheduled row per (taskName, cron) pair before inserting.
 
 import { CronExpressionParser } from "cron-parser";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 
 export const FACTOR_PIPELINE_TASK = "report";
@@ -50,6 +51,12 @@ const JOBS: FactorJobSpec[] = [
   // Mon 09:00 — refresh the regulatory monitor list (CSRC announcements)
   { name: "factor_ingest_monitor_list",   pipelineCmd: "ingest_monitor",        cron: "0 9 * * 1" },
 ];
+
+function readPipelineCmd(params: unknown): string | null {
+  if (!params || typeof params !== "object" || Array.isArray(params)) return null;
+  const cmd = (params as Record<string, unknown>).pipelineCmd;
+  return typeof cmd === "string" ? cmd : null;
+}
 
 /**
  * Idempotently seed the 8 cron rows. Safe to call from
@@ -84,12 +91,13 @@ export async function ensureFactorCrons(): Promise<string[]> {
   });
   const pendingByCron = new Map<string, Set<string>>();
   for (const row of existingPending) {
-    const cmd = (row.params as any)?.pipelineCmd as string | undefined;
+    const cmd = readPipelineCmd(row.params);
     if (!cmd) continue;
-    if (!pendingByCron.has(row.cron!)) {
-      pendingByCron.set(row.cron!, new Set());
+    if (!row.cron) continue;
+    if (!pendingByCron.has(row.cron)) {
+      pendingByCron.set(row.cron, new Set());
     }
-    pendingByCron.get(row.cron!)!.add(cmd);
+    pendingByCron.get(row.cron)!.add(cmd);
   }
 
   const created: string[] = [];
@@ -113,7 +121,7 @@ export async function ensureFactorCrons(): Promise<string[]> {
           type: FACTOR_PIPELINE_TYPE,
           name: job.name,
           pipelineCmd: job.pipelineCmd,
-        } as any,
+        } as Prisma.InputJsonValue,
       },
     });
     created.push(job.name);

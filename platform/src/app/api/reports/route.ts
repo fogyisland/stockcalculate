@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { requirePermission } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { apiHandler } from "@/lib/api-error";
 import { REPORT_TYPES } from "@/lib/report-types";
+import type { ReportType } from "@/types/reports";
 
 export const runtime = "nodejs";
 
@@ -19,6 +21,13 @@ function isUserReportType(params: unknown): boolean {
   return (REPORT_TYPES as readonly string[]).includes(t);
 }
 
+function readParamsType(params: unknown): ReportType | null {
+  if (!params || typeof params !== "object" || Array.isArray(params)) return null;
+  const type = (params as Record<string, unknown>).type;
+  if (typeof type !== "string") return null;
+  return (REPORT_TYPES as readonly string[]).includes(type) ? (type as ReportType) : null;
+}
+
 export const GET = apiHandler(async (req: NextRequest) => {
   await requirePermission("report:export");
   const url = new URL(req.url);
@@ -33,7 +42,7 @@ export const GET = apiHandler(async (req: NextRequest) => {
     orderBy: { id: "desc" },
   });
   const userVisible = all.filter(j => isUserReportType(j.params));
-  const filtered = type ? userVisible.filter(j => (j.params as any)?.type === type) : userVisible;
+  const filtered = type ? userVisible.filter(j => readParamsType(j.params) === type) : userVisible;
   const total = filtered.length;
   const jobs = filtered.slice(skip, skip + limit);
 
@@ -43,10 +52,10 @@ export const GET = apiHandler(async (req: NextRequest) => {
   });
 });
 
-function toSummary(row: any) {
+function toSummary(row: Prisma.CollectionJobGetPayload<object>) {
   return {
     id: row.id,
-    type: (row.params as any)?.type ?? null,
+    type: readParamsType(row.params),
     status: row.status,
     cron: row.cron,
     artifactSize: row.artifactSize,

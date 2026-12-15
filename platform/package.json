@@ -10,6 +10,10 @@
     "prisma:migrate": "prisma migrate dev",
     "prisma:seed": "tsx prisma/seed.ts",
     "tsc": "tsc --noEmit",
+    "lint": "eslint . --cache",
+    "test": "tsx --test src/lib/meihua/__tests__/divine.smoke.ts src/lib/meihua/__tests__/industry-element.smoke.ts && python ../scripts/realtime_protocol_test.py",
+    "validate": "npm run lint && npm run tsc && npm test",
+    "prebuild": "npm run validate",
     "realtime": "tsx src/realtime-server/server.ts",
     "dev:all": "concurrently -n next,ws,py -c blue,green,yellow \"npm run dev\" \"npm run realtime\" \"python ../scripts/realtime_daemon.py\""
   },
@@ -40,6 +44,8 @@
     "@types/react-dom": "^19.0.0",
     "@types/ws": "^8.5.10",
     "concurrently": "^10.0.4",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "^15.1.11",
     "prisma": "^5.22.0",
     "tsx": "^4.19.2",
     "typescript": "^5.6.3"

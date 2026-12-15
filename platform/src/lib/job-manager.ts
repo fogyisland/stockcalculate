@@ -4,6 +4,7 @@
 import { spawn, ChildProcess } from "child_process";
 import path from "path";
 import { promises as fs } from "fs";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { CronExpressionParser } from "cron-parser";
 // cron-parser v5 is CommonJS: the module's default export is the whole
@@ -69,6 +70,11 @@ interface JobManagerGlobals {
 
 const G = globalThis as unknown as { __jobManager?: JobManagerGlobals };
 
+function toJsonInput(value: unknown): Prisma.InputJsonValue | typeof Prisma.JsonNull {
+  if (value === undefined || value === null) return Prisma.JsonNull;
+  return value as Prisma.InputJsonValue;
+}
+
 export class JobManager {
   private state: Internal;
 
@@ -119,7 +125,7 @@ export class JobManager {
         trigger: "manual",
         scheduledAt: new Date(),
         logTail: "",
-        params: params === undefined ? null : (params as any),
+        params: toJsonInput(params),
       },
     });
     const rec = toRecord(job);
@@ -172,7 +178,7 @@ export class JobManager {
         cron,
         scheduledAt: next,
         logTail: "",
-        params: params === undefined ? null : (params as any),
+        params: toJsonInput(params),
       },
     });
     return toRecord(job);
@@ -215,7 +221,7 @@ export class JobManager {
       // ``params.pipelineCmd`` discriminator. Without this the next run
       // would fall through the report branch and spawn
       // ``generate_report.py`` with no params — silent breakage.
-      const data: any = {
+      const data: Prisma.CollectionJobCreateInput = {
         taskName,
         status: "pending",
         trigger: "scheduled",
@@ -224,7 +230,7 @@ export class JobManager {
         logTail: "",
       };
       if (originalParams !== undefined && originalParams !== null) {
-        data.params = originalParams as any;
+        data.params = toJsonInput(originalParams);
       }
       await prisma.collectionJob.create({ data });
     } catch (err) {
@@ -468,12 +474,12 @@ export class JobManager {
   }
 }
 
-function toRecord(row: any): JobRecord {
+function toRecord(row: Prisma.CollectionJobGetPayload<object>): JobRecord {
   return {
     id: row.id,
-    taskName: row.taskName,
-    status: row.status,
-    trigger: row.trigger,
+    taskName: row.taskName as TaskName,
+    status: row.status as JobStatus,
+    trigger: row.trigger as TriggerKind,
     cron: row.cron,
     scheduledAt: row.scheduledAt,
     startedAt: row.startedAt,
@@ -506,7 +512,6 @@ function logDirFor(taskName: TaskName): string {
 // invoke a different Python script. The discriminator lives in
 // ``params.type`` and is set by ``ensureFactorCrons()``.
 const FACTOR_PIPELINE_TYPE = "factor_pipeline";
-const FACTOR_DISPATCH_SCRIPT = "scripts/factor_pipeline/__main__.py";
 
 function buildCommand(
   taskName: TaskName,
