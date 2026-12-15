@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import socket
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -28,6 +29,13 @@ NUMERIC_COLS = [
     "open", "high", "low", "close", "volume", "amount",
     "turn", "peTTM", "pbMRQ", "psTTM", "pcfNcfTTM",
 ]
+
+# baostock 的 socket 在服务端不再应答时会无限阻塞（本项目
+# inspect_daily_retry2.py 已遇到过同样问题，并加了 setdefaulttimeout）。
+# 这里沿用相同思路：设置全局 socket 超时，让挂起的请求抛出异常而不是挂死。
+SOCKET_TIMEOUT = 20
+MAX_ATTEMPTS = 3
+CHECKPOINT_EVERY = 100
 
 
 class Collector:
@@ -67,21 +75,50 @@ class Collector:
         return f"sz.{code}"
 
     def fetch(self, code: str, start: str) -> pd.DataFrame:
+        """拉取增量数据；socket 超时/服务端错误最多重试 MAX_ATTEMPTS 次。
+
+        重连策略：每次失败后先 logout/login 重置连接，避免复用一个已经
+        卡住的 socket。
+        """
         bs_code = self.code_to_bs(code)
-        rs = bs.query_history_k_data_plus(
-            bs_code,
-            FIELDS,
-            start_date=start,
-            end_date=self.end_date,
-            frequency="d",
-            adjustflag="3",
-        )
-        if rs.error_code != "0":
-            raise RuntimeError(f"baostock error {rs.error_code}: {rs.error_msg}")
-        rows = []
-        while rs.next():
-            rows.append(rs.get_row_data())
-        return pd.DataFrame(rows, columns=rs.fields)
+        last_exc: Exception | None = None
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            try:
+                rs = bs.query_history_k_data_plus(
+                    bs_code,
+                    FIELDS,
+                    start_date=start,
+                    end_date=self.end_date,
+                    frequency="d",
+                    adjustflag="3",
+                )
+                if rs.error_code != "0":
+                    raise RuntimeError(
+                        f"baostock error {rs.error_code}: {rs.error_msg}"
+                    )
+                rows = []
+                while rs.next():
+                    rows.append(rs.get_row_data())
+                return pd.DataFrame(rows, columns=rs.fields)
+            except Exception as exc:  # noqa: BLE001 - retry then surface
+                last_exc = exc
+                self.log(
+                    f"fetch {code} attempt {attempt}/{MAX_ATTEMPTS} "
+                    f"failed: {type(exc).__name__}: {exc}"
+                )
+                self.reconnect()
+                time.sleep(2 * attempt)
+        raise RuntimeError(f"fetch {code} failed after {MAX_ATTEMPTS}: {last_exc}")
+
+    @staticmethod
+    def reconnect() -> None:
+        try:
+            bs.logout()
+        except Exception:  # noqa: BLE001 - logout may fail on broken socket
+            pass
+        login = bs.login()
+        if login.error_code != "0":
+            raise RuntimeError(f"baostock re-login failed: {login.error_msg}")
 
     @staticmethod
     def normalize(df: pd.DataFrame) -> pd.DataFrame:
@@ -166,7 +203,7 @@ class Collector:
                 self.log(f"FAIL {idx}/{len(codes)} {code}: {exc}")
                 time.sleep(1.0)
                 continue
-            if idx % 100 == 0:
+            if idx % CHECKPOINT_EVERY == 0:
                 self.save_progress()
                 self.log(
                     f"progress {idx}/{len(codes)} updated={self.updated} "
@@ -194,11 +231,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--sleep", type=float, default=0.05)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--codes", default="", help="comma separated codes")
+    parser.add_argument(
+        "--timeout", type=int, default=SOCKET_TIMEOUT, help="socket timeout (seconds)"
+    )
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
+    # 必须在 baostock login 之前设置，否则连接建立阶段的挂起不受控。
+    socket.setdefaulttimeout(args.timeout)
     DAILY_DIR.mkdir(parents=True, exist_ok=True)
     codes = (
         [c.strip().zfill(6) for c in args.codes.split(",") if c.strip()]
