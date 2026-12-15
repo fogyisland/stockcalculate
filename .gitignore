@@ -1,0 +1,19 @@
+# Python 缓存
+__pycache__/
+*.pyc
+
+# 本地数据资产（大体量 parquet / 进度 / 日志，不入 Git）
+data/
+
+# 本地会话 cookie 与密钥
+platform/cookies-*.txt
+platform/.env
+platform/.env.local
+
+# Claude 本地状态 / 临时工作树
+.claude/settings.local.json
+.claude/worktrees/
+
+# 系统文件
+.DS_Store
+Thumbs.db
