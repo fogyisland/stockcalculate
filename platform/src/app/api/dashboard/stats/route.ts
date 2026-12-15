@@ -44,17 +44,22 @@ async function countAdjustFactors(): Promise<number> {
   }
 }
 
-async function queryMaxDay(conn: DuckDbConnection, pattern: string): Promise<string | null> {
+async function queryMaxDay(
+  conn: DuckDbConnection,
+  pattern: string,
+  column: string
+): Promise<string | null> {
   try {
     const reader = await conn.runAndReadAll(
-      `SELECT MAX(day) AS last FROM read_parquet('${pattern}')`
+      `SELECT MAX(${column}) AS last FROM read_parquet('${pattern}')`
     );
     const rows = reader.getRowObjects() as { last: unknown }[];
     const raw = rows[0]?.last;
     if (raw == null) return null;
     const text = String(raw);
     return text.length >= 10 ? text.slice(0, 10) : text;
-  } catch {
+  } catch (err) {
+    console.error(`queryMaxDay failed for ${pattern}:`, err);
     return null;
   }
 }
@@ -94,8 +99,19 @@ export async function GET() {
     const conn = (dataService as unknown as { state: { conn: DuckDbConnection } }).state.conn;
 
     const dataDir = path.resolve(process.cwd(), "..", "data").replace(/\\/g, "/");
-    const lastDailyDate = await queryMaxDay(conn, `${dataDir}/daily/*.parquet`);
-    const lastMinuteDate = await queryMaxDay(conn, `${dataDir}/minute_5m/*.parquet`);
+    // `[0-9]*.parquet` 跳过 `_progress.parquet`（字段不同）；
+    // 日线日期列是 `date`，分钟线目录里同时混放 5 分钟（`day`）与 10 分钟文件，
+    // 所以分别指定列名与精确的文件模式。
+    const lastDailyDate = await queryMaxDay(
+      conn,
+      `${dataDir}/daily/[0-9]*.parquet`,
+      "date"
+    );
+    const lastMinuteDate = await queryMaxDay(
+      conn,
+      `${dataDir}/minute_5m/*_5m.parquet`,
+      "day"
+    );
 
     const byMarket = await getMarketBreakdown(conn);
 

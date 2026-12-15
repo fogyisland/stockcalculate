@@ -11,7 +11,18 @@ CREATE TABLE `DailyFactor` (
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 -- Migrate existing rows from the improvised snake-case table (no-op if it
--- does not exist on a fresh DB — wrapped in a stored proc style guard).
+-- does not exist on a fresh DB — create an empty placeholder first so this
+-- migration also works when applied to a brand-new database).
+CREATE TABLE IF NOT EXISTS `daily_factor_raw` (
+    `trade_date` VARCHAR(191) NOT NULL,
+    `code` VARCHAR(191) NOT NULL,
+    `factor_name` VARCHAR(191) NOT NULL,
+    `factor_value` DOUBLE NULL,
+    `factor_zscore` DOUBLE NULL,
+
+    PRIMARY KEY (`trade_date`, `code`, `factor_name`)
+) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
 INSERT INTO `DailyFactor` (`tradeDate`, `code`, `factorName`, `factorValue`, `factorZscore`)
 SELECT `trade_date`, `code`, `factor_name`, `factor_value`, `factor_zscore`
 FROM `daily_factor_raw`;

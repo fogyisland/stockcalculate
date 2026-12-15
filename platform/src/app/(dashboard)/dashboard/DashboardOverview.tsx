@@ -1,27 +1,19 @@
 "use client";
-import { useEffect, useState, useCallback } from "react";
-import {
-  Card,
-  Row,
-  Col,
-  Statistic,
-  Space,
-  Table,
-  Tag,
-  Progress,
-  Button,
-  Typography,
-  Spin,
-  message
-} from "antd";
+import { useCallback, useEffect, useState } from "react";
+import { App, Button, Progress, Table } from "antd";
 import type { TableProps } from "antd";
 import {
   StockOutlined,
   DatabaseOutlined,
-  ClockCircleOutlined,
-  CloudDownloadOutlined
+  CloudDownloadOutlined,
+  ReloadOutlined,
+  DatabaseFilled,
+  FilterOutlined,
+  FundProjectionScreenOutlined,
+  ThunderboltOutlined
 } from "@ant-design/icons";
 import Link from "next/link";
+import type { ReactNode } from "react";
 
 interface JobRecord {
   id: number;
@@ -58,187 +50,399 @@ interface DashboardStats {
   jobTotals: { done: number; failed: number };
 }
 
-const TASK_LABELS: Record<string, string> = {
+const TASK_LABELS: Record<JobRecord["taskName"], string> = {
   stock_list: "股票列表",
   daily: "日线",
   minute: "分钟线",
   adjust_factors: "复权因子"
 };
 
-const STATUS_COLORS: Record<string, string> = {
-  pending: "default",
-  running: "processing",
-  done: "success",
-  failed: "error"
+const STATUS_META: Record<JobRecord["status"], { label: string; className: string }> = {
+  pending: { label: "排队中", className: "" },
+  running: { label: "运行中", className: "status-run" },
+  done: { label: "已完成", className: "status-ok" },
+  failed: { label: "失败", className: "status-fail" }
 };
 
+const MARKETS = [
+  { key: "sh" as const, label: "上交所", code: "SH", color: "#146b55" },
+  { key: "sz" as const, label: "深交所", code: "SZ", color: "#c79a4b" },
+  { key: "bj" as const, label: "北交所", code: "BJ", color: "#3d6a86" }
+];
+
+function pad(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+function formatDateTime(value: string | null): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  const day = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  return `${day} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function percentOf(count: number, total: number): number {
+  if (total <= 0) return 0;
+  return Math.min(100, Math.round((count / total) * 100));
+}
+
+interface KpiCardProps {
+  icon: ReactNode;
+  label: string;
+  value: number;
+  hint: string;
+  tone?: "mint" | "gold" | "ink";
+}
+
+function KpiCard({ icon, label, value, hint, tone = "mint" }: KpiCardProps) {
+  const toneClass = tone === "mint" ? "" : ` tone-${tone}`;
+  return (
+    <div className="kpi-card">
+      <div className={`kpi-icon${toneClass}`}>{icon}</div>
+      <div className="kpi-body">
+        <div className="kpi-label">{label}</div>
+        <div className="kpi-value">{value.toLocaleString("zh-CN")}</div>
+        <div className="kpi-hint">{hint}</div>
+      </div>
+    </div>
+  );
+}
+
+interface QuickLinkDef {
+  href: string;
+  icon: ReactNode;
+  title: string;
+  desc: string;
+}
+
+const QUICK_LINKS: QuickLinkDef[] = [
+  {
+    href: "/data",
+    icon: <DatabaseFilled />,
+    title: "数据浏览",
+    desc: "逐只查看 K 线与估值"
+  },
+  {
+    href: "/screener",
+    icon: <FilterOutlined />,
+    title: "选股器",
+    desc: "按行业与指标筛选标的"
+  },
+  {
+    href: "/backtest",
+    icon: <FundProjectionScreenOutlined />,
+    title: "回测",
+    desc: "验证策略净值与回撤"
+  },
+  {
+    href: "/realtime",
+    icon: <ThunderboltOutlined />,
+    title: "实时行情",
+    desc: "盘中报价与分时"
+  }
+];
+
+function CoveragePanel({ stats }: { stats: DashboardStats }) {
+  const dailyPct = percentOf(stats.withDaily, stats.totalStocks);
+  const adjustPct = percentOf(stats.withAdjust, stats.totalStocks);
+  return (
+    <section className="panel">
+      <div className="panel-head">
+        <h2 className="panel-title">数据覆盖</h2>
+        <span className="date-chip">{stats.totalStocks.toLocaleString("zh-CN")} 只标的</span>
+      </div>
+      <div className="coverage-list">
+        <div>
+          <div className="coverage-row-head">
+            <span>日线行情</span>
+            <span>
+              {stats.withDaily.toLocaleString("zh-CN")} / {stats.totalStocks.toLocaleString("zh-CN")}（
+              {dailyPct}%）
+            </span>
+          </div>
+          <Progress
+            percent={dailyPct}
+            showInfo={false}
+            strokeColor="#146b55"
+            trailColor="#edf1ec"
+          />
+        </div>
+        <div>
+          <div className="coverage-row-head">
+            <span>复权因子</span>
+            <span>
+              {stats.withAdjust.toLocaleString("zh-CN")} / {stats.totalStocks.toLocaleString("zh-CN")}（
+              {adjustPct}%）
+            </span>
+          </div>
+          <Progress
+            percent={adjustPct}
+            showInfo={false}
+            strokeColor="#c79a4b"
+            trailColor="#edf1ec"
+          />
+        </div>
+      </div>
+      <div className="date-grid">
+        <div className="date-item">
+          <div className="k">日线最新交易日</div>
+          <span className="date-chip">{stats.lastDailyDate ?? "—"}</span>
+        </div>
+        <div className="date-item">
+          <div className="k">分钟线最新日期</div>
+          <span className="date-chip">{stats.lastMinuteDate ?? "—"}</span>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function QuickLinksPanel() {
+  return (
+    <section className="panel">
+      <div className="panel-head">
+        <h2 className="panel-title">快捷入口</h2>
+      </div>
+      <div className="quick-grid">
+        {QUICK_LINKS.map((entry) => (
+          <Link href={entry.href} className="quick-link" key={entry.href}>
+            <span className="quick-link-icon">{entry.icon}</span>
+            <span>
+              <span className="quick-link-title">{entry.title}</span>
+              <span className="quick-link-desc" style={{ display: "block" }}>
+                {entry.desc}
+              </span>
+            </span>
+          </Link>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+interface MarketCardProps {
+  label: string;
+  code: string;
+  count: number;
+  total: number;
+  color: string;
+}
+
+function MarketCard({ label, code, count, total, color }: MarketCardProps) {
+  const pct = percentOf(count, total);
+  return (
+    <div className="market-card">
+      <div className="market-card-head">
+        <span className="market-name">{label}</span>
+        <span className="market-code">{code}</span>
+      </div>
+      <div className="market-count">
+        {count.toLocaleString("zh-CN")}
+        <small>只</small>
+      </div>
+      <Progress percent={pct} strokeColor={color} trailColor="#edf1ec" format={(p) => `${p}%`} />
+    </div>
+  );
+}
+
+const JOB_COLUMNS: TableProps<JobRecord>["columns"] = [
+  {
+    title: "任务",
+    dataIndex: "taskName",
+    width: 120,
+    render: (value: JobRecord["taskName"], row) => (
+      <span>
+        {TASK_LABELS[value] ?? value}
+        <span style={{ color: "#98a59e", marginLeft: 6, fontSize: 12 }}>#{row.id}</span>
+      </span>
+    )
+  },
+  {
+    title: "状态",
+    dataIndex: "status",
+    width: 110,
+    render: (value: JobRecord["status"]) => {
+      const meta = STATUS_META[value] ?? { label: value, className: "" };
+      return (
+        <span className={`status-pill ${meta.className}`}>
+          <i />
+          {meta.label}
+        </span>
+      );
+    }
+  },
+  {
+    title: "进度",
+    dataIndex: "done",
+    width: 130,
+    render: (_value: number, row) => (
+      <span style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>
+        {row.done.toLocaleString("zh-CN")} / {row.total.toLocaleString("zh-CN")}
+        {row.failed > 0 && <span style={{ color: "var(--up)", marginLeft: 6 }}>失败 {row.failed}</span>}
+      </span>
+    )
+  },
+  {
+    title: "开始时间",
+    dataIndex: "startedAt",
+    width: 150,
+    render: (value: string | null) => (
+      <span style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>{formatDateTime(value)}</span>
+    )
+  },
+  {
+    title: "结束时间",
+    dataIndex: "finishedAt",
+    width: 150,
+    render: (value: string | null) => (
+      <span style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>{formatDateTime(value)}</span>
+    )
+  }
+];
+
 export function DashboardOverview() {
+  const { message } = App.useApp();
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
 
-  const refresh = useCallback(async () => {
-    try {
-      const r = await fetch("/api/dashboard/stats");
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const d: DashboardStats = await r.json();
-      setStats(d);
-    } catch (err) {
-      console.error("dashboard refresh failed:", err);
-      message.error("加载概览失败");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const refresh = useCallback(
+    async (manual = false) => {
+      if (manual) setRefreshing(true);
+      try {
+        const response = await fetch("/api/dashboard/stats");
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data: DashboardStats = await response.json();
+        setStats(data);
+        if (manual) message.success("数据已刷新");
+      } catch (err) {
+        console.error("dashboard refresh failed:", err);
+        if (manual) message.error("加载概览失败，请稍后重试");
+      } finally {
+        setLoading(false);
+        if (manual) setRefreshing(false);
+      }
+    },
+    [message]
+  );
 
   useEffect(() => {
     void refresh();
-    const id = setInterval(refresh, 30_000);
-    return () => clearInterval(id);
+    const timer = setInterval(() => {
+      void refresh();
+    }, 30_000);
+    return () => clearInterval(timer);
   }, [refresh]);
 
   if (loading || !stats) {
     return (
-      <div style={{ textAlign: "center", padding: 80 }}>
-        <Spin size="large" />
+      <div className="page-stack">
+        <div className="page-head">
+          <div>
+            <h1 className="page-title">平台概览</h1>
+            <p className="page-subtitle">数据、任务与市场覆盖一览</p>
+          </div>
+        </div>
+        <div className="kpi-grid">
+          {[0, 1, 2, 3].map((slot) => (
+            <div className="kpi-card" key={slot} style={{ minHeight: 112 }} />
+          ))}
+        </div>
       </div>
     );
   }
 
-  const total = stats.totalStocks || 1;
-  const lastDaily = stats.lastDailyDate ?? "—";
-  const lastMinute = stats.lastMinuteDate ?? "—";
-  const marketSubtitle = `上交所 ${stats.byMarket.sh} / 深交所 ${stats.byMarket.sz} / 北交所 ${stats.byMarket.bj}`;
-
-  const jobsColumns: TableProps<JobRecord>["columns"] = [
-    { title: "ID", dataIndex: "id", width: 60 },
-    {
-      title: "任务",
-      dataIndex: "taskName",
-      width: 110,
-      render: (v: string) => TASK_LABELS[v] ?? v
-    },
-    {
-      title: "状态",
-      dataIndex: "status",
-      width: 90,
-      render: (v: string) => <Tag color={STATUS_COLORS[v]}>{v}</Tag>
-    },
-    {
-      title: "开始",
-      dataIndex: "startedAt",
-      width: 170,
-      render: (v: string | null) => (v ? new Date(v).toLocaleString() : "-")
-    },
-    {
-      title: "结束",
-      dataIndex: "finishedAt",
-      width: 170,
-      render: (v: string | null) => (v ? new Date(v).toLocaleString() : "-")
-    }
-  ];
-
-  const markets = [
-    { key: "sh" as const, label: "上交所", color: "#1677ff" },
-    { key: "sz" as const, label: "深交所", color: "#52c41a" },
-    { key: "bj" as const, label: "北交所", color: "#faad14" }
-  ];
+  const marketHint = `上交所 ${stats.byMarket.sh.toLocaleString("zh-CN")} · 深交所 ${stats.byMarket.sz.toLocaleString("zh-CN")} · 北交所 ${stats.byMarket.bj.toLocaleString("zh-CN")}`;
 
   return (
-    <Space direction="vertical" style={{ width: "100%" }} size="large">
-      <Typography.Title level={3} style={{ margin: 0 }}>平台概览</Typography.Title>
+    <div className="page-stack">
+      <div className="page-head">
+        <div>
+          <h1 className="page-title">平台概览</h1>
+          <p className="page-subtitle">数据覆盖、采集任务与市场分布一览</p>
+        </div>
+        <div className="page-head-actions">
+          <span className="live-hint">
+            <span className="live-dot" />
+            每 30 秒自动刷新
+          </span>
+          <Button
+            icon={<ReloadOutlined />}
+            loading={refreshing}
+            onClick={() => void refresh(true)}
+          >
+            刷新
+          </Button>
+        </div>
+      </div>
 
-      <Row gutter={[16, 16]}>
-        <Col xs={24} sm={12} md={6}>
-          <Card>
-            <Statistic
-              title="总股票数"
-              value={stats.totalStocks}
-              prefix={<StockOutlined />}
-            />
-            <div style={{ marginTop: 8, color: "#8c8c8c", fontSize: 12 }}>
-              {marketSubtitle}
-            </div>
-          </Card>
-        </Col>
-        <Col xs={24} sm={12} md={6}>
-          <Card>
-            <Statistic
-              title="日线数据"
-              value={stats.withDaily}
-              prefix={<DatabaseOutlined />}
-            />
-            <div style={{ marginTop: 8, color: "#8c8c8c", fontSize: 12 }}>
-              最新: {lastDaily}
-            </div>
-          </Card>
-        </Col>
-        <Col xs={24} sm={12} md={6}>
-          <Card>
-            <Statistic
-              title="复权因子"
-              value={stats.withAdjust}
-              prefix={<DatabaseOutlined />}
-            />
-            <div style={{ marginTop: 8, color: "#8c8c8c", fontSize: 12 }}>
-              分钟线最新: {lastMinute}
-            </div>
-          </Card>
-        </Col>
-        <Col xs={24} sm={12} md={6}>
-          <Card>
-            <Statistic
-              title="运行中任务"
-              value={stats.runningJobs}
-              prefix={<CloudDownloadOutlined />}
-            />
-            <div style={{ marginTop: 8, color: "#8c8c8c", fontSize: 12 }}>
-              {stats.jobTotals.done} done / {stats.jobTotals.failed} failed
-            </div>
-          </Card>
-        </Col>
-      </Row>
+      <div className="kpi-grid">
+        <KpiCard
+          icon={<StockOutlined />}
+          label="总股票数"
+          value={stats.totalStocks}
+          hint={marketHint}
+        />
+        <KpiCard
+          icon={<DatabaseOutlined />}
+          label="日线数据"
+          value={stats.withDaily}
+          hint={`最新交易日 ${stats.lastDailyDate ?? "—"}`}
+        />
+        <KpiCard
+          icon={<DatabaseOutlined />}
+          label="复权因子"
+          value={stats.withAdjust}
+          hint={`分钟线最新 ${stats.lastMinuteDate ?? "—"}`}
+          tone="gold"
+        />
+        <KpiCard
+          icon={<CloudDownloadOutlined />}
+          label="运行中任务"
+          value={stats.runningJobs}
+          hint={`累计完成 ${stats.jobTotals.done} · 失败 ${stats.jobTotals.failed}`}
+          tone="ink"
+        />
+      </div>
 
-      <Card
-        title="最近任务"
-        extra={
+      <div className="overview-split">
+        <CoveragePanel stats={stats} />
+        <QuickLinksPanel />
+      </div>
+
+      <section className="panel">
+        <div className="panel-head">
+          <h2 className="panel-title">最近任务</h2>
           <Link href="/jobs">
-            <Button type="link">跳到 /jobs →</Button>
+            <Button type="link" size="small" style={{ paddingRight: 0 }}>
+              查看全部任务
+            </Button>
           </Link>
-        }
-      >
+        </div>
         <Table<JobRecord>
           rowKey="id"
           dataSource={stats.recentJobs}
-          columns={jobsColumns}
+          columns={JOB_COLUMNS}
           pagination={false}
           size="small"
-          locale={{ emptyText: "暂无任务" }}
+          scroll={{ x: 680 }}
+          locale={{ emptyText: "暂无采集任务" }}
         />
-      </Card>
+      </section>
 
-      <Row gutter={[16, 16]}>
-        {markets.map(m => {
-          const count = stats.byMarket[m.key];
-          const percent = total > 0 ? Math.round((count / total) * 100) : 0;
-          return (
-            <Col xs={24} sm={8} key={m.key}>
-              <Card title={`${m.label} (SH/SZ/BJ → ${m.key.toUpperCase()})`}>
-                <Statistic title="股票数" value={count} prefix={<StockOutlined />} />
-                <Progress
-                  percent={percent}
-                  strokeColor={m.color}
-                  format={p => `${p}%`}
-                  style={{ marginTop: 12 }}
-                />
-              </Card>
-            </Col>
-          );
-        })}
-      </Row>
-
-      <div style={{ color: "#bfbfbf", fontSize: 12, textAlign: "center" }}>
-        <ClockCircleOutlined /> 每 30 秒自动刷新
+      <div className="market-grid">
+        {MARKETS.map((market) => (
+          <MarketCard
+            key={market.key}
+            label={market.label}
+            code={market.code}
+            count={stats.byMarket[market.key]}
+            total={stats.totalStocks}
+            color={market.color}
+          />
+        ))}
       </div>
-    </Space>
+    </div>
   );
 }
