@@ -22,8 +22,10 @@ export function LogModal({ jobId, open, onClose }: Props) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const offsetRef = useRef(0);
+  const requestSeqRef = useRef(0);
 
   const fetchLogs = useCallback(async (id: number, nextOffset: number) => {
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     try {
       const response = await fetch(`/api/jobs/${id}/logs?offset=${nextOffset}&limit=${LIMIT}`);
@@ -35,14 +37,16 @@ export function LogModal({ jobId, open, onClose }: Props) {
         console.error("job logs JSON parse failed:", parseError);
         throw new Error("返回内容无法解析");
       }
+      if (requestSeqRef.current !== seq) return;
       setLines(Array.isArray(data.lines) ? data.lines : []);
       setTotal(typeof data.total === "number" ? data.total : 0);
       setError(null);
     } catch (err) {
+      if (requestSeqRef.current !== seq) return;
       console.error("load job logs failed:", err);
       setError(err instanceof Error ? `日志加载失败：${err.message}` : "日志加载失败");
     } finally {
-      setLoading(false);
+      if (requestSeqRef.current === seq) setLoading(false);
     }
   }, []);
 
@@ -50,6 +54,7 @@ export function LogModal({ jobId, open, onClose }: Props) {
     if (!open || jobId === null) return;
     setOffset(0);
     offsetRef.current = 0;
+    requestSeqRef.current += 1;
     setLines([]);
     setTotal(0);
     setError(null);

@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
+import { invalidateAuthSession, invalidateAuthUser } from "@/lib/auth-cache";
 import { withApiErrorMapping } from "@/lib/api-error";
+import { getSessionToken } from "@/lib/session";
 import { prisma } from "@/lib/prisma";
 import { hashPassword, verifyPassword } from "@/lib/password";
 
@@ -41,6 +43,9 @@ export const POST = withApiErrorMapping(async (req: NextRequest) => {
     prisma.user.update({ where: { id: me.id }, data: { passwordHash } }),
     prisma.session.deleteMany({ where: { userId: me.id } })
   ]);
+  const token = await getSessionToken();
+  if (token) invalidateAuthSession(token);
+  invalidateAuthUser(me.id);
 
   return NextResponse.json({ ok: true });
 });

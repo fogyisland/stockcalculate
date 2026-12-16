@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser, getUserPermissions } from "@/lib/auth";
+import { invalidateAuthUser } from "@/lib/auth-cache";
 import { withApiErrorMapping } from "@/lib/api-error";
 import { prisma } from "@/lib/prisma";
 
@@ -42,6 +43,7 @@ export const PATCH = withApiErrorMapping(async (req: NextRequest) => {
 
   if (Object.keys(data).length > 0) {
     await prisma.user.update({ where: { id: me.id }, data });
+    invalidateAuthUser(me.id);
   }
 
   const updated = await getCurrentUser();

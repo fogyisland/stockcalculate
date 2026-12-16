@@ -100,6 +100,12 @@ export interface ProgressInfo {
   sample: string[];
 }
 
+export interface MarketBreakdown {
+  sh: number;
+  sz: number;
+  bj: number;
+}
+
 /**
  * Filter shape for the Phase 5 screener. Each range field is `[min?, max?]`
  * with either side omitted meaning "unbounded on that side". Numeric ranges
@@ -159,6 +165,18 @@ interface DataServiceInternal {
   registeredAdjust: Set<string>;
   /** Keys ("<period>_<code>") for which a `minute_<period>m_<code>` view has been created. */
   registeredMinute: Set<string>;
+  /** In-flight connection creations, so parallel API calls reuse real work. */
+  connecting: Map<string, Promise<DuckDBConnection>>;
+  /** Fixed-size pool for independent read-only requests. */
+  readConnections: Map<string, DuckDBConnection>;
+  /** Slots currently handed to a caller (including waiters receiving a slot). */
+  busyReadSlots: Set<string>;
+  idleReadSlots: string[];
+  readWaiters: Array<(slot: string) => void>;
+}
+
+export function resolveReadConnectionPoolSize(): number {
+  return optionalPositiveIntEnv("DUCKDB_READ_POOL_SIZE", 16) ?? 4;
 }
 
 export class DataService {
@@ -221,39 +239,61 @@ export class DataService {
       dailyFiles,
       registeredDaily: new Set<string>(),
       registeredAdjust: new Set<string>(),
-      registeredMinute: new Set<string>()
+      registeredMinute: new Set<string>(),
+      connecting: new Map<string, Promise<DuckDBConnection>>(),
+      readConnections: new Map<string, DuckDBConnection>(),
+      busyReadSlots: new Set<string>(),
+      idleReadSlots: [],
+      readWaiters: []
     };
     (globalThis as GlobalWithDataService).__dataServiceState = this.state;
     console.log(`DataService.init done: stock_list + ${dailyFiles.size} daily files cached`);
   }
 
   async getStock(code: string): Promise<Stock | null> {
-    await this.init();
-    if (!this.state) throw new Error("DataService not initialized");
-    const { conn } = this.state;
+    return this.withReadConnection(async (conn) => {
+      const reader = await conn.runAndReadAll(
+        `SELECT code, name, market, industry, list_date, status
+         FROM stock_list WHERE code = $1 LIMIT 1`,
+        [code]
+      );
+      const rows = reader.getRowObjects() as StockRow[];
+      if (rows.length === 0) return null;
+      const r = rows[0];
+      return {
+        code: String(r.code),
+        name: String(r.name),
+        market: this.normalizeMarket(r.market),
+        industry: r.industry == null ? null : String(r.industry),
+        list_date: this.normalizeDate(r.list_date),
+        status: String(r.status)
+      };
+    });
+  }
 
-    const reader = await conn.runAndReadAll(
-      `SELECT code, name, market, industry, list_date, status
-       FROM stock_list WHERE code = $1 LIMIT 1`,
-      [code]
-    );
-    const rows = reader.getRowObjects() as StockRow[];
-    if (rows.length === 0) return null;
-    const r = rows[0];
-    return {
-      code: String(r.code),
-      name: String(r.name),
-      market: this.normalizeMarket(r.market),
-      industry: r.industry == null ? null : String(r.industry),
-      list_date: this.normalizeDate(r.list_date),
-      status: String(r.status)
-    };
+  async getStocksByCodes(codes: string[]): Promise<Stock[]> {
+    const validCodes = Array.from(new Set(codes.filter((code) => CODE_RE.test(code))));
+    if (validCodes.length === 0) return [];
+    return this.withReadConnection(async (conn) => {
+      const placeholders = validCodes.map((_, index) => `$${index + 1}`).join(", ");
+      const reader = await conn.runAndReadAll(
+        `SELECT code, name, market, industry, list_date, status
+         FROM stock_list WHERE code IN (${placeholders})`,
+        validCodes,
+      );
+      return (reader.getRowObjects() as StockRow[]).map((row) => ({
+        code: String(row.code),
+        name: String(row.name),
+        market: this.normalizeMarket(row.market),
+        industry: row.industry == null ? null : String(row.industry),
+        list_date: this.normalizeDate(row.list_date),
+        status: String(row.status),
+      }));
+    });
   }
 
   async listStocks(filter: ListStocksFilter): Promise<ListStocksResult> {
-    await this.init();
-    if (!this.state) throw new Error("DataService not initialized");
-    const { conn } = this.state;
+    await this.ensureReady();
 
     const conditions: string[] = [];
     const params: SqlParam[] = [];
@@ -277,47 +317,50 @@ export class DataService {
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
     const offset = (filter.page - 1) * filter.pageSize;
 
-    const totalReader = await conn.runAndReadAll(
-      `SELECT COUNT(*) AS n FROM stock_list ${where}`,
-      params
-    );
-    const total = Number((totalReader.getRowObjects() as Record<string, unknown>[])[0].n);
+    return this.withReadConnection(async (conn) => {
+      const totalReader = await conn.runAndReadAll(
+        `SELECT COUNT(*) AS n FROM stock_list ${where}`,
+        params
+      );
+      const total = Number((totalReader.getRowObjects() as Record<string, unknown>[])[0].n);
 
-    const pageReader = await conn.runAndReadAll(
-      `SELECT code, name, market, industry, list_date, status
-       FROM stock_list ${where}
-       ORDER BY code
-       LIMIT ${filter.pageSize} OFFSET ${offset}`,
-      params
-    );
+      const pageReader = await conn.runAndReadAll(
+        `SELECT code, name, market, industry, list_date, status
+         FROM stock_list ${where}
+         ORDER BY code
+         LIMIT ${filter.pageSize} OFFSET ${offset}`,
+        params
+      );
 
-    const items = (pageReader.getRowObjects() as StockRow[]).map(r => ({
-      code: String(r.code),
-      name: String(r.name),
-      market: this.normalizeMarket(r.market),
-      industry: r.industry == null ? null : String(r.industry),
-      list_date: this.normalizeDate(r.list_date),
-      status: String(r.status)
-    }));
+      const items = (pageReader.getRowObjects() as StockRow[]).map(r => ({
+        code: String(r.code),
+        name: String(r.name),
+        market: this.normalizeMarket(r.market),
+        industry: r.industry == null ? null : String(r.industry),
+        list_date: this.normalizeDate(r.list_date),
+        status: String(r.status)
+      }));
 
-    return { items, total };
+      return { items, total };
+    });
   }
 
   /** Distinct non-empty industry names from stock_list (used by screener facets). */
   async listIndustries(): Promise<string[]> {
-    await this.ensureReady();
-    const reader = await this.state!.conn.runAndReadAll(
-      `SELECT DISTINCT industry FROM stock_list
-       WHERE industry IS NOT NULL AND trim(CAST(industry AS VARCHAR)) <> ''`
-    );
-    const rows = reader.getRowObjects() as { industry?: unknown }[];
-    const out: string[] = [];
-    for (const row of rows) {
-      if (row.industry === null || row.industry === undefined) continue;
-      const value = String(row.industry).trim();
-      if (value !== "") out.push(value);
-    }
-    return out;
+    return this.withReadConnection(async (conn) => {
+      const reader = await conn.runAndReadAll(
+        `SELECT DISTINCT industry FROM stock_list
+         WHERE industry IS NOT NULL AND trim(CAST(industry AS VARCHAR)) <> ''`
+      );
+      const rows = reader.getRowObjects() as { industry?: unknown }[];
+      const out: string[] = [];
+      for (const row of rows) {
+        if (row.industry === null || row.industry === undefined) continue;
+        const value = String(row.industry).trim();
+        if (value !== "") out.push(value);
+      }
+      return out;
+    });
   }
 
   /** Inverse of normalizeMarket: canonical code -> value as stored in the parquet. */
@@ -575,8 +618,6 @@ export class DataService {
     pageSize: number,
     snapshot: ScreenerSnapshotHandle | null,
   ): Promise<{ total: number; items: ScreenRow[] }> {
-    const { conn } = this.state!;
-
     const avgVolumeExpr = snapshot ? "l.avg_volume" : "w.avg_volume";
     const changePctExpr = snapshot ? "l.change_pct_20d" : "w.change_pct_20d";
 
@@ -729,8 +770,10 @@ export class DataService {
       LIMIT $${limitParam} OFFSET $${offsetParam}
     `;
 
-    const reader = await conn.runAndReadAll(sql, params);
-    const rows = reader.getRowObjects() as Record<string, unknown>[];
+    const rows = await this.withReadConnection(async (conn) => {
+      const reader = await conn.runAndReadAll(sql, params);
+      return reader.getRowObjects() as Record<string, unknown>[];
+    });
 
     // COUNT(*) OVER () returns the same value on every row. When the result
     // is empty the window function has no row to attach to, so total is 0 —
@@ -785,14 +828,16 @@ export class DataService {
       }
       try {
         const snapPath = sqlPath(snapshot.parquetPath);
-        const reader = await conn.runAndReadAll(
-          `SELECT code
-           FROM read_parquet('${snapPath}')
-           WHERE amount IS NOT NULL
-           ORDER BY amount DESC
-           LIMIT ${limit}`
-        );
-        const rows = reader.getRowObjects() as { code?: unknown }[];
+        const rows = await this.withReadConnection(async (readConn) => {
+          const reader = await readConn.runAndReadAll(
+            `SELECT code
+             FROM read_parquet('${snapPath}')
+             WHERE amount IS NOT NULL
+             ORDER BY amount DESC
+             LIMIT ${limit}`
+          );
+          return reader.getRowObjects() as { code?: unknown }[];
+        });
         return rows.map((row) => String(row.code));
       } catch (err) {
         // Serve from the raw daily files if the snapshot disappeared/corrupted,
@@ -828,6 +873,47 @@ export class DataService {
     return codes;
   }
 
+  async getLatestMinuteDate(): Promise<string | null> {
+    const pattern = `${sqlPath(path.join(DATA_DIR, "minute_5m"))}/*_5m.parquet`;
+    try {
+      return await this.withReadConnection(async (conn) => {
+        const reader = await conn.runAndReadAll(
+          `SELECT MAX(day) AS last FROM read_parquet('${pattern}')`
+        );
+        const rows = reader.getRowObjects() as { last: unknown }[];
+        const raw = rows[0]?.last;
+        if (raw == null) return null;
+        const text = String(raw);
+        return text.length >= 10 ? text.slice(0, 10) : text;
+      });
+    } catch (err) {
+      console.error("getLatestMinuteDate failed:", err);
+      return null;
+    }
+  }
+
+  async getMarketBreakdown(): Promise<MarketBreakdown> {
+    try {
+      return await this.withReadConnection(async (conn) => {
+        const reader = await conn.runAndReadAll(
+          `SELECT market, COUNT(*) AS n FROM stock_list GROUP BY market`
+        );
+        const out: MarketBreakdown = { sh: 0, sz: 0, bj: 0 };
+        const rows = reader.getRowObjects() as { market: string; n: number }[];
+        for (const row of rows) {
+          const n = Number(row.n);
+          if (row.market === "上交所" || row.market === "SH") out.sh += n;
+          else if (row.market === "深交所" || row.market === "SZ") out.sz += n;
+          else if (row.market === "北交所" || row.market === "BJ") out.bj += n;
+        }
+        return out;
+      });
+    } catch (err) {
+      console.error("getMarketBreakdown failed:", err);
+      return { sh: 0, sz: 0, bj: 0 };
+    }
+  }
+
   /**
    * Latest daily bar date across the whole market. Uses the snapshot meta when
    * available so the dashboard does not rescan 1.2 GB of daily parquet.
@@ -844,10 +930,12 @@ export class DataService {
 
     await this.ensureReady();
     const dailyGlob = "../data/daily/[0-9]*.parquet";
-    const reader = await this.state!.conn.runAndReadAll(
-      `SELECT CAST(MAX(date) AS VARCHAR) AS last FROM read_parquet('${dailyGlob}')`
-    );
-    const rows = reader.getRowObjects() as { last?: unknown }[];
+    const rows = await this.withReadConnection(async (conn) => {
+      const reader = await conn.runAndReadAll(
+        `SELECT CAST(MAX(date) AS VARCHAR) AS last FROM read_parquet('${dailyGlob}')`
+      );
+      return reader.getRowObjects() as { last?: unknown }[];
+    });
     const raw = rows[0]?.last;
     if (raw === null || raw === undefined) return null;
     const text = String(raw);
@@ -882,30 +970,129 @@ export class DataService {
           SUM(CASE WHEN rows = 0 THEN 1 ELSE 0 END)::DOUBLE AS failed
         FROM read_parquet('${progressPath}')
       `;
-    const result = await this.state!.conn.run(sql);
-    const rows = await result.getRows();
-    const done = Number(rows[0]?.[0] ?? 0);
-    const failed = Number(rows[0]?.[1] ?? 0);
+    return this.withReadConnection(async (conn) => {
+      const result = await conn.run(sql);
+      const rows = await result.getRows();
+      const done = Number(rows[0]?.[0] ?? 0);
+      const failed = Number(rows[0]?.[1] ?? 0);
 
-    const sampleSql = isMinute5m
-      ? `
-        SELECT code FROM read_parquet('${progressPath}')
-        ORDER BY code LIMIT 5
-      `
-      : `
-        SELECT code FROM read_parquet('${progressPath}')
-        ORDER BY last_date DESC NULLS LAST LIMIT 5
-      `;
-    const sampleRes = await this.state!.conn.run(sampleSql);
-    const sampleRows = await sampleRes.getRows();
-    const sample = sampleRows.map((r: unknown[]) => String(r[0]));
+      const sampleSql = isMinute5m
+        ? `
+          SELECT code FROM read_parquet('${progressPath}')
+          ORDER BY code LIMIT 5
+        `
+        : `
+          SELECT code FROM read_parquet('${progressPath}')
+          ORDER BY last_date DESC NULLS LAST LIMIT 5
+        `;
+      const sampleRes = await conn.run(sampleSql);
+      const sampleRows = await sampleRes.getRows();
+      const sample = sampleRows.map((r: unknown[]) => String(r[0]));
 
-    const total = await this.listStocksTotal();
-    return { done, total, failed, sample };
+      const totalReader = await conn.run("SELECT COUNT(*)::DOUBLE FROM stock_list");
+      const totalRows = await totalReader.getRows();
+      const total = Number(totalRows[0]?.[0] ?? 0);
+      return { done, total, failed, sample };
+    });
   }
 
   private async ensureReady(): Promise<void> {
     if (!this.state) await this.init();
+  }
+
+  private async ensureReadConnection(slot: string): Promise<DuckDBConnection> {
+    const state = this.state!;
+    const existing = state.readConnections.get(slot);
+    if (existing) return existing;
+    let pending = state.connecting.get(slot);
+    if (!pending) {
+      pending = (async (): Promise<DuckDBConnection> => {
+        const conn = await state.instance.connect();
+        try {
+          // `stock_list` is a regular view in the shared database catalog; the
+          // main connection created it during init and every connection to this
+          // instance can query it. Re-creating the view here would race with
+          // sibling connections (DuckDB catalog write-write conflict).
+          const threads = optionalPositiveIntEnv("DUCKDB_THREADS");
+          if (threads !== null) await conn.run(`SET threads = ${threads}`);
+          const memoryLimit = process.env.DUCKDB_MEMORY_LIMIT?.trim();
+          if (memoryLimit && MEMORY_LIMIT_RE.test(memoryLimit)) {
+            await conn.run(`SET memory_limit = '${memoryLimit}'`);
+          }
+          return conn;
+        } catch (err) {
+          try {
+            conn.closeSync();
+          } catch (closeErr) {
+            console.error("DuckDB read connection cleanup failed:", closeErr);
+          }
+          throw err;
+        }
+      })();
+      state.connecting.set(slot, pending);
+    }
+    try {
+      const conn = await pending;
+      state.readConnections.set(slot, conn);
+      return conn;
+    } catch (err) {
+      state.connecting.delete(slot);
+      throw err;
+    }
+  }
+
+  private async acquireReadSlot(): Promise<string> {
+    await this.ensureReady();
+    const state = this.state!;
+    const idle = state.idleReadSlots.pop();
+    if (idle !== undefined) {
+      state.busyReadSlots.add(idle);
+      return idle;
+    }
+    // Slots are fixed indices in [0, poolSize). This synchronous reservation is
+    // the critical section: concurrent callers can never pick the same slot.
+    const poolSize = resolveReadConnectionPoolSize();
+    for (let index = 0; index < poolSize; index += 1) {
+      const slot = String(index);
+      if (state.busyReadSlots.has(slot)) continue;
+      state.busyReadSlots.add(slot);
+      return slot;
+    }
+    // Backpressure: wait for a slot to be released rather than unbounded native
+    // connection creation or silently sharing one connection across queries.
+    return new Promise<string>((resolve) => {
+      state.readWaiters.push(resolve);
+    });
+  }
+
+  private releaseReadSlot(slot: string): void {
+    const state = this.state!;
+    const waiter = state.readWaiters.shift();
+    if (waiter) {
+      // Hand the slot straight to the waiter; it stays marked busy.
+      waiter(slot);
+      return;
+    }
+    state.busyReadSlots.delete(slot);
+    state.idleReadSlots.push(slot);
+  }
+
+  /**
+   * Execute independent read-only work on a separate connection to the shared
+   * in-memory DuckDB instance. `stock_list` is registered for this connection,
+   * while legacy per-stock views remain on the original connection. This keeps
+   * concurrent screener/dashboard requests from serializing behind one another.
+   */
+  async withReadConnection<T>(
+    work: (conn: DuckDBConnection) => Promise<T>,
+  ): Promise<T> {
+    const slot = await this.acquireReadSlot();
+    try {
+      const conn = await this.ensureReadConnection(slot);
+      return await work(conn);
+    } finally {
+      this.releaseReadSlot(slot);
+    }
   }
 
   private async listStocksTotal(): Promise<number> {

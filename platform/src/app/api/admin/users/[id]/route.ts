@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requirePermission } from "@/lib/auth";
+import { invalidateAuthUser } from "@/lib/auth-cache";
 import { withApiErrorMapping } from "@/lib/api-error";
 import { prisma } from "@/lib/prisma";
 
@@ -78,6 +79,7 @@ export const PATCH = withApiErrorMapping<{ id: string }>(async (req, ctx) => {
   } else if (Object.keys(data).length > 0) {
     await prisma.user.update({ where: { id }, data });
   }
+  invalidateAuthUser(id);
 
   const updated = await prisma.user.findUnique({
     where: { id },
@@ -135,5 +137,6 @@ export const DELETE = withApiErrorMapping<{ id: string }>(async (_req, ctx) => {
   }
 
   await prisma.user.delete({ where: { id } });
+  invalidateAuthUser(id);
   return NextResponse.json({ deleted: true, id });
 });

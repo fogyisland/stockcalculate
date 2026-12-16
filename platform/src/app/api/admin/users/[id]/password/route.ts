@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requirePermission } from "@/lib/auth";
+import { invalidateAuthUser } from "@/lib/auth-cache";
 import { withApiErrorMapping } from "@/lib/api-error";
 import { prisma } from "@/lib/prisma";
 import { hashPassword } from "@/lib/password";
@@ -29,5 +30,6 @@ export const POST = withApiErrorMapping<{ id: string }>(async (req, ctx) => {
     prisma.user.update({ where: { id }, data: { passwordHash } }),
     prisma.session.deleteMany({ where: { userId: id } }),
   ]);
+  invalidateAuthUser(id);
   return NextResponse.json({ ok: true });
 });

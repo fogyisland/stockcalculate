@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   App,
@@ -123,6 +123,8 @@ export function JobsPage() {
   const { message } = App.useApp();
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [progressMap, setProgressMap] = useState<Record<number, ProgressInfo>>({});
+  const [pollIntervalMs, setPollIntervalMs] = useState(3000);
+  const pollIntervalRef = useRef(3000);
   const [logModalJobId, setLogModalJobId] = useState<number | null>(null);
   const [triggerTask, setTriggerTask] = useState<string>("daily");
   const [scheduleForm] = Form.useForm();
@@ -137,41 +139,18 @@ export function JobsPage() {
   const refresh = useCallback(async (manual = false) => {
     if (manual) setRefreshing(true);
     try {
-      const response = await fetch("/api/jobs?limit=100");
+      const response = await fetch("/api/jobs?limit=100&includeProgress=1");
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = await readJson<{ jobs?: JobRecord[] }>(response);
+      const data = await readJson<{ jobs?: JobRecord[]; progress?: Record<number, ProgressInfo> }>(response);
       const list = Array.isArray(data.jobs) ? data.jobs : [];
       setJobs(list);
       setLoadError(null);
-
-      const running = list.filter(
-        (job) => job.status === "running" || job.status === "pending"
-      );
-      const entries = await Promise.all(
-        running.map(async (job) => {
-          try {
-            const progressResponse = await fetch(`/api/jobs/${job.id}/progress`);
-            if (!progressResponse.ok) throw new Error(`HTTP ${progressResponse.status}`);
-            const progress = await readJson<ProgressInfo>(progressResponse);
-            return [job.id, progress] as const;
-          } catch (err) {
-            console.error(`load progress for job ${job.id} failed:`, err);
-            return null;
-          }
-        })
-      );
-      setProgressMap((previous) => {
-        const next: Record<number, ProgressInfo> = { ...previous };
-        for (const entry of entries) {
-          if (entry) next[entry[0]] = entry[1];
-        }
-        for (const job of list) {
-          if (job.status !== "running" && job.status !== "pending") {
-            delete next[job.id];
-          }
-        }
-        return next;
-      });
+      const nextInterval = list.some((job) => job.status === "running" || job.status === "pending")
+        ? 2000
+        : 10000;
+      pollIntervalRef.current = nextInterval;
+      setPollIntervalMs(nextInterval);
+      setProgressMap(data.progress ?? {});
     } catch (err) {
       console.error("refresh jobs failed:", err);
       setLoadError(err instanceof Error ? `刷新任务列表失败：${err.message}` : "刷新任务列表失败");
@@ -181,15 +160,40 @@ export function JobsPage() {
   }, []);
 
   useEffect(() => {
-    void refresh();
-    const tick = () => {
-      if (document.visibilityState === "visible") void refresh();
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let inFlight = false;
+    const scheduleNext = () => {
+      if (cancelled) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => void run(), pollIntervalRef.current);
     };
-    const timer = setInterval(tick, 3000);
-    document.addEventListener("visibilitychange", tick);
+    const run = async () => {
+      if (cancelled) return;
+      if (document.visibilityState !== "visible") {
+        scheduleNext();
+        return;
+      }
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        await refresh();
+      } finally {
+        inFlight = false;
+      }
+      scheduleNext();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== "visible") return;
+      if (timer) clearTimeout(timer);
+      void run();
+    };
+    void run();
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", tick);
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [refresh]);
 
@@ -441,7 +445,7 @@ export function JobsPage() {
         <div className="page-head-actions">
           <span className="live-hint">
             <span className="live-dot" />
-            每 3 秒自动刷新
+            {pollIntervalMs === 2000 ? "运行中每 2 秒刷新" : "空闲时每 10 秒刷新"}
           </span>
           <Button
             icon={<ReloadOutlined />}

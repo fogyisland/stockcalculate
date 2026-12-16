@@ -1,4 +1,5 @@
 "use client";
+import { memo } from "react";
 import type { Quote } from "@/realtime-server/types";
 
 interface Props {
@@ -9,7 +10,7 @@ interface Props {
    *  the WS quote (which carries `name`) arrives. */
   nameFallback?: string;
   quote?: Quote;
-  onRemove?: () => void;
+  onRemove?: (code: string) => void;
 }
 
 const PLACEHOLDER = "—";
@@ -32,7 +33,7 @@ function formatTime(timestamp: number): string {
   return `${hours}:${minutes}:${seconds}`;
 }
 
-export function RealtimeQuoteRow({ code, nameFallback, quote, onRemove }: Props) {
+function RealtimeQuoteRowView({ code, nameFallback, quote, onRemove }: Props) {
   const hasQuote = quote !== undefined;
   const change = quote ? quote.price - quote.prev_close : 0;
   const changePct =
@@ -68,7 +69,7 @@ export function RealtimeQuoteRow({ code, nameFallback, quote, onRemove }: Props)
             className="rt-remove"
             aria-label={`移除 ${code}`}
             title="从自选股移除"
-            onClick={onRemove}
+            onClick={() => onRemove(code)}
           >
             ×
           </button>
@@ -77,3 +78,6 @@ export function RealtimeQuoteRow({ code, nameFallback, quote, onRemove }: Props)
     </tr>
   );
 }
+
+/** A WS update only re-renders rows whose own quote/name/callback changed. */
+export const RealtimeQuoteRow = memo(RealtimeQuoteRowView);

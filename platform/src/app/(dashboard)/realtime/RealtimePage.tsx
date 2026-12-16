@@ -24,7 +24,6 @@ import type { Quote, ServerMessage } from "@/realtime-server/types";
 
 const MAX_WATCHLIST = 200;
 const SEARCH_DEBOUNCE_MS = 250;
-const DEFAULTS_BATCH_SIZE = 5;
 
 function resolveWsUrl(): string {
   const configured = process.env.NEXT_PUBLIC_REALTIME_WS_URL?.trim();
@@ -166,7 +165,7 @@ export function RealtimePage() {
     }
   }, [status, codes, send]);
 
-  const removeCode = async (code: string) => {
+  const removeCode = useCallback(async (code: string) => {
     try {
       const r = await fetch(`/api/realtime/watchlist/${code}`, { method: "DELETE" });
       const payload = await readJson<{ codes?: string[]; error?: string }>(r);
@@ -185,7 +184,7 @@ export function RealtimePage() {
       console.error("remove watchlist code failed:", err);
       message.error(err instanceof Error ? `移除失败：${err.message}` : "移除失败");
     }
-  };
+  }, [message, send]);
 
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchSeqRef = useRef(0);
@@ -241,48 +240,15 @@ export function RealtimePage() {
   const loadDefaults = async () => {
     setLoadingDefaults(true);
     try {
-      const r = await fetch("/api/realtime/default-list");
+      const r = await fetch("/api/realtime/default-list", { method: "PUT" });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const { codes: defaults } = await readJson<{ codes?: string[] }>(r);
-      const defaultCodes = Array.isArray(defaults) ? defaults : [];
-      // Merge: union of existing + defaults, dedup, cap at MAX_WATCHLIST.
-      const merged = Array.from(new Set([...codes, ...defaultCodes])).slice(0, MAX_WATCHLIST);
-      const toAdd = merged.filter((c) => !codes.includes(c));
-      const added: string[] = [];
-      // Add in small batches to avoid firing 30 parallel writes at the API.
-      for (let index = 0; index < toAdd.length; index += DEFAULTS_BATCH_SIZE) {
-        const batch = toAdd.slice(index, index + DEFAULTS_BATCH_SIZE);
-        const results = await Promise.all(
-          batch.map(async (code) => {
-            try {
-              const response = await fetch("/api/realtime/watchlist", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ code }),
-              });
-              if (!response.ok) {
-                const payload = await readJson<{ error?: string }>(response);
-                console.error(`add default code ${code} failed: HTTP ${response.status}`, payload.error ?? "");
-              }
-              return { code, ok: response.ok };
-            } catch (err) {
-              console.error(`add default code ${code} failed:`, err);
-              return { code, ok: false };
-            }
-          })
-        );
-        const failed = results.filter((item) => !item.ok);
-        added.push(...results.filter((item) => item.ok).map((item) => item.code));
-        if (failed.length > 0) {
-          message.warning(`默认列表有 ${failed.length} 只添加失败，已跳过`);
-        }
-      }
-      const nextCodes = [...codes, ...added].slice(0, MAX_WATCHLIST);
+      const payload = await readJson<{ codes?: string[]; added?: number }>(r);
+      const nextCodes = Array.isArray(payload.codes) ? payload.codes : codes;
       setCodes(nextCodes);
-      if (added.length === 0 && codes.length > 0) {
+      if ((payload.added ?? 0) === 0 && codes.length > 0) {
         message.info("默认关注股票已全部在自选股中");
       } else {
-        message.success(`已添加 ${added.length} 只默认关注股票`);
+        message.success(`已添加 ${payload.added ?? 0} 只默认关注股票`);
       }
     } catch (err) {
       console.error("load default watchlist failed:", err);
@@ -506,7 +472,7 @@ export function RealtimePage() {
                     code={code}
                     nameFallback={nameFallback[code]}
                     quote={quotes[code]}
-                    onRemove={() => void removeCode(code)}
+                    onRemove={removeCode}
                   />
                 ))}
               </tbody>

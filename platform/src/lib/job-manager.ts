@@ -9,6 +9,7 @@ import { prisma } from "@/lib/prisma";
 import { CronExpressionParser } from "cron-parser";
 import { resolvePythonBin, withNetworkProxyEnv } from "./network-settings-store";
 import { requestScreenerSnapshotRefresh } from "./screener-snapshot-signal";
+import { readIndexedLogPage } from "./tail-log";
 // cron-parser v5 is CommonJS: the module's default export is the whole
 // namespace object, so `cronParser.parse(...)` is undefined. The static
 // `parse` lives on the `CronExpressionParser` class — use the named import.
@@ -159,15 +160,7 @@ export class JobManager {
     if (!job) return { lines: [], total: 0 };
     const dir = logDirFor(job.taskName as TaskName);
     const file = path.join(REPO_ROOT, "data", dir, "_download.log");
-    let content: string;
-    try {
-      content = await fs.readFile(file, "utf-8");
-    } catch {
-      return { lines: [], total: 0 };
-    }
-    const allLines = content.split(/\r?\n/).filter(l => l.length > 0);
-    const slice = allLines.slice(offset, offset + limit);
-    return { lines: slice, total: allLines.length };
+    return readIndexedLogPage(file, offset, limit);
   }
 
   async scheduleCron(taskName: TaskName, cron: CronExpression, params?: unknown): Promise<JobRecord> {

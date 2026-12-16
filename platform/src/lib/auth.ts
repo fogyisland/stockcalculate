@@ -9,6 +9,7 @@ import {
 } from "./session";
 import type { AuthUser } from "@/types/auth";
 import { UnauthorizedError, ForbiddenError } from "./api-error";
+import { getCachedCurrentUser, invalidateAuthSession, invalidateAuthUser } from "./auth-cache";
 
 export async function getUserPermissions(
   userId: number
@@ -40,25 +41,7 @@ export async function getUserPermissions(
 }
 
 export async function getCurrentUser(): Promise<AuthUser | null> {
-  const token = await getSessionToken();
-  if (!token) return null;
-
-  const session = await prisma.session.findUnique({
-    where: { token },
-    include: { user: true }
-  });
-  if (!session || session.expiresAt < new Date()) return null;
-
-  const { permissions, roles } = await getUserPermissions(session.userId);
-  return {
-    id: session.user.id,
-    username: session.user.username,
-    displayName: session.user.displayName,
-    email: session.user.email,
-    createdAt: session.user.createdAt.toISOString(),
-    permissions,
-    roles
-  };
+  return getCachedCurrentUser(prisma);
 }
 
 export async function login(username: string, password: string): Promise<AuthUser> {
@@ -96,7 +79,10 @@ export async function login(username: string, password: string): Promise<AuthUse
 export async function logout(): Promise<void> {
   const token = await getSessionToken();
   if (token) {
+    const user = await getCurrentUser();
     await prisma.session.deleteMany({ where: { token } });
+    invalidateAuthSession(token);
+    if (user) invalidateAuthUser(user.id);
   }
   await clearSessionCookie();
 }
