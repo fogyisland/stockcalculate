@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dataService, type ScreenFilter, type SortSpec } from "@/lib/data-service";
 import { requirePermission } from "@/lib/auth";
-import { ApiError } from "@/lib/api-error";
+import { withApiErrorMapping } from "@/lib/api-error";
 
 export const runtime = "nodejs";
 
@@ -131,17 +131,8 @@ function parseInt1(value: unknown, fallback: number, min: number, max: number, n
   return value;
 }
 
-export async function POST(req: NextRequest) {
-  try {
-    await requirePermission("screener:run");
-  } catch (e) {
-    // Map auth failures to their real status; otherwise an expired/forged
-    // session or a missing permission surfaces as an unhandled 500.
-    if (e instanceof ApiError) {
-      return NextResponse.json({ error: e.message, code: e.code }, { status: e.status });
-    }
-    throw e;
-  }
+export const POST = withApiErrorMapping(async (req: NextRequest) => {
+  await requirePermission("screener:run");
 
   let filter: ScreenFilter;
   let sort: SortSpec;
@@ -168,9 +159,9 @@ export async function POST(req: NextRequest) {
     const { total, items } = await dataService.searchStocks(filter, sort, page, pageSize);
     return NextResponse.json({ total, items });
   } catch (e) {
-    // Surface only the message — the stack can contain absolute data paths.
-    const msg = e instanceof Error ? e.message : "screener query failed";
+    // DuckDB messages can contain absolute data paths; keep details in the
+    // server log and return a stable, non-sensitive error to the client.
     console.error("screener/run failed:", e);
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return NextResponse.json({ error: "screener query failed", code: "internal" }, { status: 500 });
   }
-}
+});

@@ -1,10 +1,11 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requirePermission } from "@/lib/auth";
+import { withApiErrorMapping } from "@/lib/api-error";
 
 export const runtime = "nodejs";
 
-export async function DELETE(_req: NextRequest, ctx: { params: Promise<{ code: string }> }) {
+export const DELETE = withApiErrorMapping<{ code: string }>(async (_req, ctx) => {
   const user = await requirePermission("realtime:read");
   const { code } = await ctx.params;
   if (!/^\d{6}$/.test(code)) {
@@ -19,4 +20,4 @@ export async function DELETE(_req: NextRequest, ctx: { params: Promise<{ code: s
     orderBy: { createdAt: "asc" },
   });
   return NextResponse.json({ codes: rows.map((r) => r.code) });
-}
+});

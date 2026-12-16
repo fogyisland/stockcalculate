@@ -1,12 +1,11 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { requirePermission } from "@/lib/auth";
+import { withApiErrorMapping } from "@/lib/api-error";
 import { prisma } from "@/lib/prisma";
 
 export const runtime = "nodejs";
 
-interface Params { params: Promise<{ id: string }> }
-
-export async function PATCH(req: NextRequest, ctx: Params) {
+export const PATCH = withApiErrorMapping<{ id: string }>(async (req, ctx) => {
   const me = await requirePermission("admin:user");
   const { id: idStr } = await ctx.params;
   const id = Number(idStr);
@@ -99,9 +98,9 @@ export async function PATCH(req: NextRequest, ctx: Params) {
       roles: updated.roles.map(r => r.role.code)
     }
   });
-}
+});
 
-export async function DELETE(_req: NextRequest, ctx: Params) {
+export const DELETE = withApiErrorMapping<{ id: string }>(async (_req, ctx) => {
   const me = await requirePermission("admin:user");
   const { id: idStr } = await ctx.params;
   const id = Number(idStr);
@@ -137,4 +136,4 @@ export async function DELETE(_req: NextRequest, ctx: Params) {
 
   await prisma.user.delete({ where: { id } });
   return NextResponse.json({ deleted: true, id });
-}
+});

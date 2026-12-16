@@ -1,13 +1,12 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { requirePermission } from "@/lib/auth";
+import { withApiErrorMapping } from "@/lib/api-error";
 import { prisma } from "@/lib/prisma";
 import { hashPassword } from "@/lib/password";
 
 export const runtime = "nodejs";
 
-interface Params { params: Promise<{ id: string }> }
-
-export async function POST(req: NextRequest, ctx: Params) {
+export const POST = withApiErrorMapping<{ id: string }>(async (req, ctx) => {
   await requirePermission("admin:user");
   const { id: idStr } = await ctx.params;
   const id = Number(idStr);
@@ -31,4 +30,4 @@ export async function POST(req: NextRequest, ctx: Params) {
     prisma.session.deleteMany({ where: { userId: id } }),
   ]);
   return NextResponse.json({ ok: true });
-}
+});

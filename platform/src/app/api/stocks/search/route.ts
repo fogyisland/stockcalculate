@@ -1,4 +1,5 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { withApiErrorMapping } from "@/lib/api-error";
 import { dataService } from "@/lib/data-service";
 import { TtlCache } from "@/lib/ttl-cache";
 
@@ -13,7 +14,7 @@ interface SearchHit {
 const SEARCH_TTL_MS = 30_000;
 const searchCache = new TtlCache<SearchHit[]>(200);
 
-export async function GET(req: Request) {
+export const GET = withApiErrorMapping(async (req: NextRequest) => {
   const url = new URL(req.url);
   const q = (url.searchParams.get("q") ?? "").trim();
   if (q.length === 0) {
@@ -36,4 +37,4 @@ export async function GET(req: Request) {
     console.error("[stocks/search] query failed:", err);
     return NextResponse.json({ error: "search failed" }, { status: 500 });
   }
-}
+});

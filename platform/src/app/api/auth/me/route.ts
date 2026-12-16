@@ -1,17 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser, getUserPermissions } from "@/lib/auth";
+import { withApiErrorMapping } from "@/lib/api-error";
 import { prisma } from "@/lib/prisma";
 
 export const runtime = "nodejs";
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
-export async function GET() {
+export const GET = withApiErrorMapping(async () => {
   const user = await getCurrentUser();
   return NextResponse.json({ user });
-}
+});
 
-export async function PATCH(req: NextRequest) {
+export const PATCH = withApiErrorMapping(async (req: NextRequest) => {
   const me = await getCurrentUser();
   if (!me) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
@@ -60,4 +61,4 @@ export async function PATCH(req: NextRequest) {
       roles
     }
   });
-}
+});

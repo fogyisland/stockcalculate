@@ -71,3 +71,26 @@ export function apiHandler<P = unknown>(h: Handler<P>): Handler<P> {
     }
   };
 }
+
+/**
+ * Minimal guard for routes that keep their own try/catch and error bodies.
+ * It ONLY translates an escaping `ApiError` (e.g. the UnauthorizedError /
+ * ForbiddenError thrown by `requirePermission` before a route's own try block)
+ * into its proper HTTP status. Every other error is re-thrown unchanged, so
+ * existing success responses and non-auth error handling are preserved exactly.
+ */
+export function withApiErrorMapping<P = unknown>(h: Handler<P>): Handler<P> {
+  return async (req, ctx) => {
+    try {
+      return await h(req, ctx);
+    } catch (e) {
+      if (e instanceof ApiError) {
+        return NextResponse.json(
+          { error: e.message, code: e.code },
+          { status: e.status },
+        );
+      }
+      throw e;
+    }
+  };
+}

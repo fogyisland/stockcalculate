@@ -7,7 +7,9 @@ import { resolvePythonBin, withNetworkProxyEnv } from "./network-settings-store"
 import {
   ensureScreenerSnapshotFresh,
   readScreenerSnapshot,
+  refreshScreenerSnapshot,
 } from "./screener-snapshot";
+import type { ScreenerSnapshotHandle } from "./screener-snapshot";
 
 type SqlParam = string | number | boolean | bigint | null;
 
@@ -30,12 +32,13 @@ function sqlPath(filePath: string): string {
   return filePath.replace(/\\/g, "/").replace(/'/g, "''");
 }
 
-function optionalPositiveIntEnv(name: string): number | null {
+function optionalPositiveIntEnv(name: string, max = 64): number | null {
   const raw = process.env[name]?.trim();
   if (!raw) return null;
   const parsed = Number(raw);
   if (!Number.isFinite(parsed) || parsed <= 0) return null;
-  return Math.round(parsed);
+  // Cap to avoid absurd thread counts exhausting memory on large machines.
+  return Math.min(max, Math.round(parsed));
 }
 
 /** Only simple DuckDB memory-limit strings are accepted from env. */
@@ -262,8 +265,13 @@ export class DataService {
       params.push(filter.market, this.toRawMarket(filter.market));
     }
     if (filter.q) {
-      conditions.push(`(code LIKE $${params.length + 1} OR name LIKE $${params.length + 2})`);
-      params.push(`%${filter.q}%`, `%${filter.q}%`);
+      // Literal substring semantics for the search box; `%` / `_` must not act
+      // as LIKE wildcards (consistent with screener nameSearch).
+      const literal = filter.q.replace(/[\\%_]/g, "\\$&");
+      conditions.push(
+        `(code LIKE $${params.length + 1} ESCAPE '\\' OR name LIKE $${params.length + 2} ESCAPE '\\')`
+      );
+      params.push(`%${literal}%`, `%${literal}%`);
     }
 
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
@@ -530,16 +538,44 @@ export class DataService {
     pageSize: number
   ): Promise<{ total: number; items: ScreenRow[] }> {
     await this.ensureReady();
-    const { conn } = this.state!;
 
     // Prefer the materialized snapshot (one small parquet) and fall back to the
-    // legacy full daily-glob scan only when no snapshot exists yet.
+    // legacy full daily-glob scan when no snapshot exists yet.
     const snapshot = await readScreenerSnapshot();
     if (!snapshot) {
       void ensureScreenerSnapshotFresh("screener search without snapshot");
     } else if (snapshot.needsRefresh) {
       void ensureScreenerSnapshotFresh("screener search with stale snapshot");
     }
+
+    if (snapshot) {
+      try {
+        return await this.runScreenerQuery(filter, sort, page, pageSize, snapshot);
+      } catch (err) {
+        // A deleted/corrupt snapshot must not break the screener until the next
+        // TTL refresh. Log the cause, FORCE a background rebuild (TTL/freshness
+        // checks would otherwise skip it and keep serving the slow fallback),
+        // and serve this request through the legacy full-scan SQL.
+        console.error(
+          "screener snapshot query failed; falling back to legacy scan:",
+          err,
+        );
+        void refreshScreenerSnapshot("screener snapshot query failed").catch((refreshErr) => {
+          console.warn("screener snapshot rebuild after query failure failed:", refreshErr);
+        });
+      }
+    }
+    return this.runScreenerQuery(filter, sort, page, pageSize, null);
+  }
+
+  private async runScreenerQuery(
+    filter: ScreenFilter,
+    sort: SortSpec,
+    page: number,
+    pageSize: number,
+    snapshot: ScreenerSnapshotHandle | null,
+  ): Promise<{ total: number; items: ScreenRow[] }> {
+    const { conn } = this.state!;
 
     const avgVolumeExpr = snapshot ? "l.avg_volume" : "w.avg_volume";
     const changePctExpr = snapshot ? "l.change_pct_20d" : "w.change_pct_20d";
@@ -587,8 +623,12 @@ export class DataService {
       params.push(filter.status);
     }
     if (filter.nameSearch && filter.nameSearch.trim() !== "") {
-      conditions.push(`s.name LIKE $${params.length + 1}`);
-      params.push(`%${filter.nameSearch.trim()}%`);
+      // Treat user input as a literal substring, not a LIKE pattern: escape
+      // `\`, `%`, `_` so `%` no longer matches every stock and `_` no longer
+      // matches an arbitrary single character.
+      const literal = filter.nameSearch.trim().replace(/[\\%_]/g, "\\$&");
+      conditions.push(`s.name LIKE $${params.length + 1} ESCAPE '\\'`);
+      params.push(`%${literal}%`);
     }
     if (filter.isSt !== undefined) {
       conditions.push(`l.last_st = $${params.length + 1}`);
@@ -743,18 +783,31 @@ export class DataService {
       if (snapshot.needsRefresh) {
         void ensureScreenerSnapshotFresh("top-by-amount with stale snapshot");
       }
-      const snapPath = sqlPath(snapshot.parquetPath);
-      const reader = await conn.runAndReadAll(
-        `SELECT code
-         FROM read_parquet('${snapPath}')
-         WHERE amount IS NOT NULL
-         ORDER BY amount DESC
-         LIMIT ${limit}`
-      );
-      const rows = reader.getRowObjects() as { code?: unknown }[];
-      return rows.map((row) => String(row.code));
+      try {
+        const snapPath = sqlPath(snapshot.parquetPath);
+        const reader = await conn.runAndReadAll(
+          `SELECT code
+           FROM read_parquet('${snapPath}')
+           WHERE amount IS NOT NULL
+           ORDER BY amount DESC
+           LIMIT ${limit}`
+        );
+        const rows = reader.getRowObjects() as { code?: unknown }[];
+        return rows.map((row) => String(row.code));
+      } catch (err) {
+        // Serve from the raw daily files if the snapshot disappeared/corrupted,
+        // and force a rebuild so the slow path is not used until the TTL expires.
+        console.error(
+          "top-by-amount snapshot query failed; falling back to legacy scan:",
+          err,
+        );
+        void refreshScreenerSnapshot("top-by-amount snapshot query failed").catch((refreshErr) => {
+          console.warn("top-by-amount snapshot rebuild after query failure failed:", refreshErr);
+        });
+      }
+    } else {
+      void ensureScreenerSnapshotFresh("top-by-amount without snapshot");
     }
-    void ensureScreenerSnapshotFresh("top-by-amount without snapshot");
 
     // Legacy fallback: Glob every daily code file, skip _progress.parquet
     // (different schema).

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/lib/auth";
+import { withApiErrorMapping } from "@/lib/api-error";
 import { REALTIME_SNAPSHOT_PATH } from "@/realtime-server/paths";
 
 export const runtime = "nodejs";
@@ -9,7 +10,7 @@ const BRIDGE_URL = (
   process.env.REALTIME_BRIDGE_URL ?? `http://127.0.0.1:${PORT}`
 ).replace(/\/+$/, "");
 
-export async function GET(req: NextRequest) {
+export const GET = withApiErrorMapping(async (req: NextRequest) => {
   await requirePermission("realtime:read");
   const codesParam = req.nextUrl.searchParams.get("codes") ?? "";
   const codes = codesParam.split(",").filter((c) => /^\d{6}$/.test(c));
@@ -40,4 +41,4 @@ export async function GET(req: NextRequest) {
     );
   }
   return NextResponse.json({ quotes: {} });
-}
+});

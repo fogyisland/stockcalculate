@@ -1,13 +1,14 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { JobManager } from "@/lib/job-manager";
 import { requirePermission } from "@/lib/auth";
+import { withApiErrorMapping } from "@/lib/api-error";
 
 export const runtime = "nodejs";
 
-export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export const GET = withApiErrorMapping<{ id: string }>(async (_req, { params }) => {
   await requirePermission("job:run");
   const { id } = await params;
   const job = await JobManager.getInstance().getJob(Number(id));
   if (!job) return NextResponse.json({ error: "not found" }, { status: 404 });
   return NextResponse.json({ job });
-}
+});

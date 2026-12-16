@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requirePermission } from "@/lib/auth";
+import { withApiErrorMapping } from "@/lib/api-error";
 import { dataService } from "@/lib/data-service";
 import { MAX_WATCHLIST_SIZE } from "@/lib/realtime-constants";
 
 export const runtime = "nodejs";
 
-export async function GET() {
+export const GET = withApiErrorMapping(async () => {
   const user = await requirePermission("realtime:read");
   const rows = await prisma.userWatchlist.findMany({
     where: { userId: user.id },
@@ -14,9 +15,9 @@ export async function GET() {
     orderBy: { createdAt: "asc" },
   });
   return NextResponse.json({ codes: rows.map((r) => r.code) });
-}
+});
 
-export async function POST(req: NextRequest) {
+export const POST = withApiErrorMapping(async (req: NextRequest) => {
   const user = await requirePermission("realtime:read");
   const body = (await req.json().catch(() => null)) as { code?: string } | null;
   if (!body || typeof body.code !== "string" || !/^\d{6}$/.test(body.code)) {
@@ -46,4 +47,4 @@ export async function POST(req: NextRequest) {
     orderBy: { createdAt: "asc" },
   });
   return NextResponse.json({ codes: rows.map((r) => r.code) });
-}
+});

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/lib/auth";
+import { withApiErrorMapping } from "@/lib/api-error";
 import { dataService } from "@/lib/data-service";
 import { divine, shiChenFromHour } from "@/lib/meihua/divine";
 import { scoreIndustry } from "@/lib/meihua/industry-element";
@@ -49,7 +50,7 @@ function pickTopStocks(
     .slice(0, limit);
 }
 
-export async function POST(req: NextRequest) {
+export const POST = withApiErrorMapping(async (req: NextRequest) => {
   await requirePermission("screener:run");
 
   let text: string;
@@ -152,8 +153,7 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (e) {
-    const msg = e instanceof Error ? e.message : "meihua query failed";
     console.error("screener/meihua failed:", e);
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return NextResponse.json({ error: "meihua query failed", code: "internal" }, { status: 500 });
   }
-}
+});

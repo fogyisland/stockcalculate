@@ -1,7 +1,8 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { JobManager } from "@/lib/job-manager";
 import { dataService, type ProgressDir, type ProgressInfo } from "@/lib/data-service";
 import { requirePermission } from "@/lib/auth";
+import { withApiErrorMapping } from "@/lib/api-error";
 import { TtlCache } from "@/lib/ttl-cache";
 
 export const runtime = "nodejs";
@@ -9,7 +10,7 @@ export const runtime = "nodejs";
 const PROGRESS_TTL_MS = 2_000;
 const progressCache = new TtlCache<ProgressInfo>(8);
 
-export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export const GET = withApiErrorMapping<{ id: string }>(async (_req, { params }) => {
   await requirePermission("job:run");
   const { id } = await params;
   const job = await JobManager.getInstance().getJob(Number(id));
@@ -25,4 +26,4 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     dataService.getProgress(dir),
   );
   return NextResponse.json(progress);
-}
+});

@@ -244,30 +244,53 @@ function buildSnapshotSql(dailyGlob: string): string {
   `;
 }
 
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isWindowsRenameConflict(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException).code;
+  return code === "EPERM" || code === "EEXIST" || code === "EACCES";
+}
+
 async function writeMetaAtomically(meta: ScreenerSnapshotMeta): Promise<void> {
   const tmpPath = path.join(
     DERIVED_DIR,
     `${META_TMP_PREFIX}${process.pid}-${Date.now()}`,
   );
   await fs.writeFile(tmpPath, JSON.stringify(meta, null, 2), "utf-8");
-  try {
-    await fs.rename(tmpPath, META_PATH);
-  } catch (err) {
-    // Windows can transiently reject rename-over-existing; retry once after
-    // removing the destination. Anything else propagates to the caller.
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code !== "EPERM" && code !== "EEXIST" && code !== "EACCES") {
-      try {
-        await fs.rm(tmpPath, { force: true });
-      } catch (cleanupErr) {
-        console.warn(
-          `[screener-snapshot] failed to remove temp meta ${tmpPath}: ${describeError(cleanupErr)}`,
-        );
-      }
-      throw err;
+
+  // Prefer true atomic replace: retry while the destination still exists so
+  // readers always see either the old complete meta or the new complete meta.
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      await fs.rename(tmpPath, META_PATH);
+      return;
+    } catch (err) {
+      if (!isWindowsRenameConflict(err) || attempt === 4) break;
+      await delay(25 * (attempt + 1));
     }
+  }
+
+  // Last-resort Windows fallback when a reader keeps the destination locked.
+  // There is a short non-atomic gap here, but readers fall back safely and the
+  // next successful build restores the meta. If this also fails, the temp file
+  // is removed and the build fails without publishing a partial snapshot.
+  console.warn(
+    `[screener-snapshot] atomic meta rename still locked; using remove-and-rename fallback for ${META_PATH}`,
+  );
+  try {
     await fs.rm(META_PATH, { force: true });
     await fs.rename(tmpPath, META_PATH);
+  } catch (err) {
+    try {
+      await fs.rm(tmpPath, { force: true });
+    } catch (cleanupErr) {
+      console.warn(
+        `[screener-snapshot] failed to remove temp meta ${tmpPath}: ${describeError(cleanupErr)}`,
+      );
+    }
+    throw err;
   }
 }
 

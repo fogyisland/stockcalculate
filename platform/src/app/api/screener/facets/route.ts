@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { dataService } from "@/lib/data-service";
 import { requirePermission } from "@/lib/auth";
-import { ApiError } from "@/lib/api-error";
+import { withApiErrorMapping } from "@/lib/api-error";
 import { TtlCache } from "@/lib/ttl-cache";
 
 export const runtime = "nodejs";
@@ -30,22 +30,14 @@ async function loadFacets(): Promise<Facets> {
   return { industries, markets: MARKETS };
 }
 
-export async function GET() {
-  try {
-    await requirePermission("screener:run");
-  } catch (e) {
-    if (e instanceof ApiError) {
-      return NextResponse.json({ error: e.message, code: e.code }, { status: e.status });
-    }
-    throw e;
-  }
+export const GET = withApiErrorMapping(async () => {
+  await requirePermission("screener:run");
 
   try {
     const facets = await facetsCache.get("all", FACETS_TTL_MS, loadFacets);
     return NextResponse.json(facets);
   } catch (e) {
-    const msg = e instanceof Error ? e.message : "facets query failed";
     console.error("screener/facets failed:", e);
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return NextResponse.json({ error: "facets query failed", code: "internal" }, { status: 500 });
   }
-}
+});

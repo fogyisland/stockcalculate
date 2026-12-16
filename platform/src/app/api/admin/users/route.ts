@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePermission } from "@/lib/auth";
+import { withApiErrorMapping } from "@/lib/api-error";
 import { prisma } from "@/lib/prisma";
 import { hashPassword } from "@/lib/password";
 
@@ -7,7 +8,7 @@ export const runtime = "nodejs";
 
 const USERNAME_RE = /^[a-zA-Z0-9_]{3,32}$/;
 
-export async function GET() {
+export const GET = withApiErrorMapping(async () => {
   await requirePermission("admin:user");
   const users = await prisma.user.findMany({
     select: {
@@ -32,9 +33,9 @@ export async function GET() {
       roles: u.roles.map(r => r.role.code)
     }))
   });
-}
+});
 
-export async function POST(req: NextRequest) {
+export const POST = withApiErrorMapping(async (req: NextRequest) => {
   await requirePermission("admin:user");
   const body = (await req.json().catch(() => null)) as {
     username?: string;
@@ -94,4 +95,4 @@ export async function POST(req: NextRequest) {
       roles: u.roles.map(r => r.role.code)
     }))
   });
-}
+});

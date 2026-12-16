@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { promises as fs } from "fs";
 import path from "path";
 import { requirePermission } from "@/lib/auth";
+import { withApiErrorMapping } from "@/lib/api-error";
 import { dataService } from "@/lib/data-service";
 import { JobManager, JobRecord } from "@/lib/job-manager";
 import { prisma } from "@/lib/prisma";
@@ -143,16 +144,16 @@ async function loadDashboardStats(): Promise<DashboardStats> {
   };
 }
 
-export async function GET() {
+export const GET = withApiErrorMapping(async () => {
+  await requirePermission("data:read");
   try {
-    await requirePermission("data:read");
     // Dashboard polls every 30s per client; a short shared TTL + in-flight
     // dedupe avoids repeating expensive DuckDB parquet scans for each viewer.
     const stats = await statsCache.get("stats", STATS_TTL_MS, loadDashboardStats);
     return NextResponse.json(stats);
   } catch (err) {
-    const message = err instanceof Error ? err.message : "internal error";
-    const status = message === "unauthorized" ? 401 : message === "forbidden" ? 403 : 500;
-    return NextResponse.json({ error: message }, { status });
+    // Keep internal DuckDB / Prisma details in the server log only.
+    console.error("dashboard/stats failed:", err);
+    return NextResponse.json({ error: "internal error", code: "internal" }, { status: 500 });
   }
-}
+});

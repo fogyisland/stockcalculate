@@ -1,10 +1,11 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { JobManager } from "@/lib/job-manager";
 import { requirePermission } from "@/lib/auth";
+import { withApiErrorMapping } from "@/lib/api-error";
 
 export const runtime = "nodejs";
 
-export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export const DELETE = withApiErrorMapping<{ id: string }>(async (_req, { params }) => {
   await requirePermission("job:run");
   const { id } = await params;
   try {
@@ -13,4 +14,4 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
   } catch {
     return NextResponse.json({ error: "not found" }, { status: 404 });
   }
-}
+});

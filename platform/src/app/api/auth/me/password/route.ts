@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
+import { withApiErrorMapping } from "@/lib/api-error";
 import { prisma } from "@/lib/prisma";
 import { hashPassword, verifyPassword } from "@/lib/password";
 
 export const runtime = "nodejs";
 
-export async function POST(req: NextRequest) {
+export const POST = withApiErrorMapping(async (req: NextRequest) => {
   const me = await getCurrentUser();
   if (!me) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
@@ -42,4 +43,4 @@ export async function POST(req: NextRequest) {
   ]);
 
   return NextResponse.json({ ok: true });
-}
+});
