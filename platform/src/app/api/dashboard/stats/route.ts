@@ -43,7 +43,9 @@ async function countAdjustFactors(): Promise<number> {
   try {
     const files = await fs.readdir(adjustDir);
     return files.filter(f => f.endsWith(".parquet") && !f.startsWith("_")).length;
-  } catch {
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT") console.error("countAdjustFactors failed:", err);
     return 0;
   }
 }
@@ -84,47 +86,49 @@ async function getMarketBreakdown(conn: DuckDbConnection): Promise<MarketBreakdo
       else if (m === "北交所" || m === "BJ") out.bj += n;
     }
     return out;
-  } catch {
+  } catch (err) {
+    console.error("getMarketBreakdown failed:", err);
     return fallback;
   }
 }
 
 async function loadDashboardStats(): Promise<DashboardStats> {
-  const { total: totalStocks } = await dataService.listStocks({ page: 1, pageSize: 1 });
-  const dailyProgress = await dataService.getProgress("daily");
-  const withAdjust = await countAdjustFactors();
-
   await dataService.init();
   // Access the internal singleton connection. `dataService` keeps a single
   // conn open; we share it here to avoid spawning one per request.
   const conn = (dataService as unknown as { state: { conn: DuckDbConnection } }).state.conn;
 
+  // Prisma / filesystem work is independent of DuckDB — start it up front so
+  // the DB round-trips overlap with the parquet reads below.
+  const adjustCountPromise = countAdjustFactors();
+  const jobsPromise = Promise.all([
+    JobManager.getInstance().listJobs({ limit: 5 }),
+    prisma.collectionJob.count({
+      where: { status: { in: ["pending", "running"] } }
+    }),
+    prisma.collectionJob.count({ where: { status: "done" } }),
+    prisma.collectionJob.count({ where: { status: "failed" } })
+  ]);
+
+  // DuckDB queries stay sequential: the shared connection must not run
+  // overlapping statements. With the materialized snapshot these reads are
+  // cheap (stock_list / _progress / small minute parquets), and the daily max
+  // date no longer scans the whole daily glob.
+  const { total: totalStocks } = await dataService.listStocks({ page: 1, pageSize: 1 });
+  const dailyProgress = await dataService.getProgress("daily");
+  const lastDailyDate = await dataService.getLatestDailyDate();
+
   const dataDir = path.resolve(process.cwd(), "..", "data").replace(/\\/g, "/");
-  // `[0-9]*.parquet` 跳过 `_progress.parquet`（字段不同）；
-  // 日线日期列是 `date`，分钟线目录里同时混放 5 分钟（`day`）与 10 分钟文件，
-  // 所以分别指定列名与精确的文件模式。
-  const lastDailyDate = await queryMaxDay(
-    conn,
-    `${dataDir}/daily/[0-9]*.parquet`,
-    "date"
-  );
+  // 分钟线目录里同时混放 5 分钟（`day`）与 10 分钟文件，所以指定列名与精确的文件模式。
   const lastMinuteDate = await queryMaxDay(
     conn,
     `${dataDir}/minute_5m/*_5m.parquet`,
     "day"
   );
-
   const byMarket = await getMarketBreakdown(conn);
 
-  const recentJobs = await JobManager.getInstance().listJobs({ limit: 5 });
-  const runningJobs = await prisma.collectionJob.count({
-    where: { status: { in: ["pending", "running"] } }
-  });
-
-  const [doneCount, failedCount] = await Promise.all([
-    prisma.collectionJob.count({ where: { status: "done" } }),
-    prisma.collectionJob.count({ where: { status: "failed" } })
-  ]);
+  const [recentJobs, runningJobs, doneCount, failedCount] = await jobsPromise;
+  const withAdjust = await adjustCountPromise;
 
   return {
     totalStocks,

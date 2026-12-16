@@ -751,7 +751,7 @@ export function TechnicalScreener() {
                 <Button type="primary" htmlType="submit" loading={loading}>
                   查询
                 </Button>
-                <Button onClick={onReset}>重置</Button>
+                <Button onClick={onReset} disabled={loading}>重置</Button>
                 <Button onClick={() => setSaveOpen(true)}>保存预设</Button>
                 <Select
                   placeholder="加载预设"

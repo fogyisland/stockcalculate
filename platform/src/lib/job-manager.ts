@@ -8,6 +8,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { CronExpressionParser } from "cron-parser";
 import { resolvePythonBin, withNetworkProxyEnv } from "./network-settings-store";
+import { requestScreenerSnapshotRefresh } from "./screener-snapshot-signal";
 // cron-parser v5 is CommonJS: the module's default export is the whole
 // namespace object, so `cronParser.parse(...)` is undefined. The static
 // `parse` lives on the `CronExpressionParser` class — use the named import.
@@ -396,6 +397,20 @@ export class JobManager {
           artifactMime,
         },
       });
+
+      // Daily parquet files may have changed (even on partial failure). Drop a
+      // signal so the next screener/dashboard read rebuilds the snapshot in the
+      // background; this module stays free of the DuckDB native import.
+      if (taskName === "daily") {
+        void requestScreenerSnapshotRefresh(
+          `daily job #${jobId} ${ok ? "done" : "failed"}`,
+        ).catch((err) => {
+          console.warn(
+            `[job-manager] failed to request screener snapshot refresh after job #${jobId}:`,
+            err,
+          );
+        });
+      }
 
       // Phase 7 T9: factor_analysis is the only factor_pipeline subcommand
       // that emits a JSON result payload on stdout. The other 8 subcommands

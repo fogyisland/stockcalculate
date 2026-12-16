@@ -4,6 +4,10 @@ import path from "path";
 import { DuckDBInstance } from "@duckdb/node-api";
 import type { DuckDBConnection } from "@duckdb/node-api";
 import { resolvePythonBin, withNetworkProxyEnv } from "./network-settings-store";
+import {
+  ensureScreenerSnapshotFresh,
+  readScreenerSnapshot,
+} from "./screener-snapshot";
 
 type SqlParam = string | number | boolean | bigint | null;
 
@@ -20,6 +24,22 @@ const DAILY_DIR = path.join(DATA_DIR, "daily");
 
 /** A股 codes are always 6 digits; used to keep interpolated view names safe. */
 const CODE_RE = /^\d{6}$/;
+
+/** Escape a filesystem path for use inside a single-quoted SQL literal. */
+function sqlPath(filePath: string): string {
+  return filePath.replace(/\\/g, "/").replace(/'/g, "''");
+}
+
+function optionalPositiveIntEnv(name: string): number | null {
+  const raw = process.env[name]?.trim();
+  if (!raw) return null;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  return Math.round(parsed);
+}
+
+/** Only simple DuckDB memory-limit strings are accepted from env. */
+const MEMORY_LIMIT_RE = /^\d+(\.\d+)?\s*(B|KB|MB|GB|TB)$/i;
 
 export interface Stock {
   code: string;
@@ -161,6 +181,17 @@ export class DataService {
     const instance = await DuckDBInstance.create();
     const conn = await instance.connect();
 
+    // Optional resource tuning for small cloud instances (off by default so
+    // local runs keep DuckDB's automatic thread/memory defaults).
+    const duckThreads = optionalPositiveIntEnv("DUCKDB_THREADS");
+    if (duckThreads !== null) {
+      await conn.run(`SET threads = ${duckThreads}`);
+    }
+    const memoryLimit = process.env.DUCKDB_MEMORY_LIMIT?.trim();
+    if (memoryLimit && MEMORY_LIMIT_RE.test(memoryLimit)) {
+      await conn.run(`SET memory_limit = '${memoryLimit}'`);
+    }
+
     const sql = `CREATE OR REPLACE VIEW stock_list AS
                  SELECT * FROM read_parquet('${STOCK_LIST_PATH.replace(/\\/g, "/")}')`;
     await conn.run(sql);
@@ -262,6 +293,23 @@ export class DataService {
     }));
 
     return { items, total };
+  }
+
+  /** Distinct non-empty industry names from stock_list (used by screener facets). */
+  async listIndustries(): Promise<string[]> {
+    await this.ensureReady();
+    const reader = await this.state!.conn.runAndReadAll(
+      `SELECT DISTINCT industry FROM stock_list
+       WHERE industry IS NOT NULL AND trim(CAST(industry AS VARCHAR)) <> ''`
+    );
+    const rows = reader.getRowObjects() as { industry?: unknown }[];
+    const out: string[] = [];
+    for (const row of rows) {
+      if (row.industry === null || row.industry === undefined) continue;
+      const value = String(row.industry).trim();
+      if (value !== "") out.push(value);
+    }
+    return out;
   }
 
   /** Inverse of normalizeMarket: canonical code -> value as stored in the parquet. */
@@ -484,6 +532,18 @@ export class DataService {
     await this.ensureReady();
     const { conn } = this.state!;
 
+    // Prefer the materialized snapshot (one small parquet) and fall back to the
+    // legacy full daily-glob scan only when no snapshot exists yet.
+    const snapshot = await readScreenerSnapshot();
+    if (!snapshot) {
+      void ensureScreenerSnapshotFresh("screener search without snapshot");
+    } else if (snapshot.needsRefresh) {
+      void ensureScreenerSnapshotFresh("screener search with stale snapshot");
+    }
+
+    const avgVolumeExpr = snapshot ? "l.avg_volume" : "w.avg_volume";
+    const changePctExpr = snapshot ? "l.change_pct_20d" : "w.change_pct_20d";
+
     // Whitelist sort field + direction; DuckDB does not parameterize column
     // names so we have to interpolate, but only from a fixed allowlist.
     const SORT_FIELD_MAP: Record<SortSpec["field"], string> = {
@@ -492,8 +552,8 @@ export class DataService {
       last_pe: "l.last_pe",
       last_pb: "l.last_pb",
       last_turn: "l.last_turn",
-      avg_volume: "w.avg_volume",
-      change_pct_20d: "w.change_pct_20d"
+      avg_volume: avgVolumeExpr,
+      change_pct_20d: changePctExpr
     };
     const sortField = SORT_FIELD_MAP[sort.field];
     if (!sortField) throw new Error(`invalid sort field: ${sort.field}`);
@@ -561,8 +621,8 @@ export class DataService {
     addRange("l.last_pe", filter.lastPe);
     addRange("l.last_pb", filter.lastPb);
     addRange("l.last_turn", filter.lastTurn);
-    addRange("w.avg_volume", filter.avgVolumeN);
-    addRange("w.change_pct_20d", filter.changePctN);
+    addRange(avgVolumeExpr, filter.avgVolumeN);
+    addRange(changePctExpr, filter.changePctN);
 
     const where = `WHERE 1=1` + (conditions.length ? ` AND ${conditions.join(" AND ")}` : "");
     const offset = (page - 1) * pageSize;
@@ -571,11 +631,22 @@ export class DataService {
     const offsetParam = params.length + 2;
     params.push(pageSize, offset);
 
-    // JOIN key: daily code is `sh.600000` etc.; strip the `<prefix>.` to align
-    // with stock_list's bare 6-digit codes. `regexp_replace` keeps us off the
-    // brittle `REPLACE(..., '.', '')` path (which would leave the letters).
-    const sql = `
-      WITH latest AS (
+    // With a snapshot present, the latest + 20d metrics live in one small
+    // parquet already keyed by bare 6-digit code, so no regexp join or daily
+    // glob scan is needed. The legacy branch stays as a fallback while the
+    // first snapshot is being built.
+    let prelude = "";
+    let joins: string;
+    let metricSelect: string;
+    if (snapshot) {
+      const snapPath = sqlPath(snapshot.parquetPath);
+      joins = `LEFT JOIN read_parquet('${snapPath}') l ON l.code = s.code`;
+      metricSelect = "l.avg_volume, l.change_pct_20d";
+    } else {
+      // JOIN key: daily code is `sh.600000` etc.; strip the `<prefix>.` to align
+      // with stock_list's bare 6-digit codes. `regexp_replace` keeps us off the
+      // brittle `REPLACE(..., '.', '')` path (which would leave the letters).
+      prelude = `WITH latest AS (
         SELECT code,
           FIRST(close ORDER BY date DESC) AS last_close,
           FIRST(high  ORDER BY date DESC) AS last_high,
@@ -597,16 +668,22 @@ export class DataService {
         FROM read_parquet('${dailyGlob}')
         WHERE date >= (SELECT MAX(date) FROM read_parquet('${dailyGlob}')) - INTERVAL '20 days'
         GROUP BY code
-      )
+      )`;
+      joins = `LEFT JOIN latest    l ON regexp_replace(l.code, '^[a-z]+\\.', '') = s.code
+      LEFT JOIN window_20d w ON regexp_replace(w.code, '^[a-z]+\\.', '') = s.code`;
+      metricSelect = "w.avg_volume, w.change_pct_20d";
+    }
+
+    const sql = `
+      ${prelude}
       SELECT
         s.code, s.name, s.market, s.industry,
         l.last_close, l.last_pe, l.last_pb, l.last_turn,
-        w.avg_volume, w.change_pct_20d,
+        ${metricSelect},
         l.last_st AS is_st,
         COUNT(*) OVER () AS total_count
       FROM read_parquet('${stockListPath}') s
-      LEFT JOIN latest    l ON regexp_replace(l.code, '^[a-z]+\\.', '') = s.code
-      LEFT JOIN window_20d w ON regexp_replace(w.code, '^[a-z]+\\.', '') = s.code
+      ${joins}
       ${where}
       ORDER BY ${sortField} ${sortDir} NULLS LAST, s.code ${sortDir}
       LIMIT $${limitParam} OFFSET $${offsetParam}
@@ -658,7 +735,27 @@ export class DataService {
       throw new RangeError(`getTopByAmount: n must be a positive finite number, got ${n}`);
     }
     const limit = Math.floor(n);
-    // Glob: every daily code file, skip _progress.parquet (different schema).
+
+    const snapshot = await readScreenerSnapshot();
+    if (snapshot) {
+      if (snapshot.needsRefresh) {
+        void ensureScreenerSnapshotFresh("top-by-amount with stale snapshot");
+      }
+      const snapPath = sqlPath(snapshot.parquetPath);
+      const reader = await conn.runAndReadAll(
+        `SELECT code
+         FROM read_parquet('${snapPath}')
+         WHERE amount IS NOT NULL
+         ORDER BY amount DESC
+         LIMIT ${limit}`
+      );
+      const rows = reader.getRowObjects() as { code?: unknown }[];
+      return rows.map((row) => String(row.code));
+    }
+    void ensureScreenerSnapshotFresh("top-by-amount without snapshot");
+
+    // Legacy fallback: Glob every daily code file, skip _progress.parquet
+    // (different schema).
     const dailyGlob = "../data/daily/[0-9]*.parquet";
     const sql = `
       SELECT regexp_replace(code, '^[a-z]+\\.', '') AS code
@@ -674,6 +771,32 @@ export class DataService {
       codes.push(String(row[0]));
     }
     return codes;
+  }
+
+  /**
+   * Latest daily bar date across the whole market. Uses the snapshot meta when
+   * available so the dashboard does not rescan 1.2 GB of daily parquet.
+   */
+  async getLatestDailyDate(): Promise<string | null> {
+    const snapshot = await readScreenerSnapshot();
+    if (snapshot) {
+      if (snapshot.needsRefresh) {
+        void ensureScreenerSnapshotFresh("latest-daily-date with stale snapshot");
+      }
+      return snapshot.meta.latestDate;
+    }
+    void ensureScreenerSnapshotFresh("latest-daily-date without snapshot");
+
+    await this.ensureReady();
+    const dailyGlob = "../data/daily/[0-9]*.parquet";
+    const reader = await this.state!.conn.runAndReadAll(
+      `SELECT CAST(MAX(date) AS VARCHAR) AS last FROM read_parquet('${dailyGlob}')`
+    );
+    const rows = reader.getRowObjects() as { last?: unknown }[];
+    const raw = rows[0]?.last;
+    if (raw === null || raw === undefined) return null;
+    const text = String(raw);
+    return text.length >= 10 ? text.slice(0, 10) : text;
   }
 
   async getProgress(dir: ProgressDir): Promise<ProgressInfo> {

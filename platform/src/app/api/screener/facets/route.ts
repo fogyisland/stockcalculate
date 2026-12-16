@@ -7,7 +7,7 @@ export const runtime = "nodejs";
 
 /** The only market codes present in stock_list. */
 const MARKETS = ["SH", "SZ", "BJ"];
-const FACETS_TTL_MS = 60_000;
+const FACETS_TTL_MS = 300_000;
 
 interface Facets {
   industries: string[];
@@ -19,15 +19,11 @@ interface Facets {
 const facetsCache = new TtlCache<Facets>(4);
 
 async function loadFacets(): Promise<Facets> {
-  // stock_list is ~5k rows and already registered as a DuckDB view, so a full
-  // scan through the existing connection is cheaper than opening a second
-  // DuckDB instance just to run a DISTINCT.
-  const { items } = await dataService.listStocks({ page: 1, pageSize: 100000 });
-
+  const raw = await dataService.listIndustries();
   const seen = new Set<string>();
-  for (const s of items) {
-    const industry = typeof s.industry === "string" ? s.industry.trim() : "";
-    if (industry !== "") seen.add(industry);
+  for (const industry of raw) {
+    const trimmed = industry.trim();
+    if (trimmed !== "") seen.add(trimmed);
   }
   const industries = Array.from(seen).sort((a, b) => a.localeCompare(b, "zh-CN"));
   return { industries, markets: MARKETS };
