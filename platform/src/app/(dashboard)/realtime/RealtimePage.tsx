@@ -20,6 +20,7 @@ import {
 import { useRealtimeWs } from "@/lib/use-realtime-ws";
 import { RealtimeQuoteRow } from "@/components/RealtimeQuoteRow";
 import { REALTIME_WS_PATH } from "@/realtime-server/paths";
+import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 import type { Quote, ServerMessage } from "@/realtime-server/types";
 
 const MAX_WATCHLIST = 200;
@@ -115,7 +116,7 @@ export function RealtimePage() {
       if (targetCodes.length === 0) return;
       try {
         const r = await fetch(`/api/realtime/snapshot?codes=${targetCodes.join(",")}`);
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        if (!r.ok) throw new Error(httpStatusFallback(r.status, "加载最新快照"));
         const { quotes: snapshot } = await readJson<{ quotes?: Record<string, Quote> }>(r);
         if (!snapshot) return;
         setQuotes((prev) => {
@@ -144,7 +145,7 @@ export function RealtimePage() {
       setListError(null);
       try {
         const r1 = await fetch("/api/realtime/watchlist");
-        if (!r1.ok) throw new Error(`HTTP ${r1.status}`);
+        if (!r1.ok) throw new Error(httpStatusFallback(r1.status, "加载自选股"));
         const { codes: initial } = await readJson<{ codes?: string[] }>(r1);
         const safeCodes = Array.isArray(initial) ? initial : [];
         if (cancelled) return;
@@ -154,7 +155,11 @@ export function RealtimePage() {
         }
       } catch (err) {
         console.error("load realtime watchlist failed:", err);
-        if (!cancelled) setListError("自选股加载失败，请检查网络后重试");
+        if (!cancelled) {
+          setListError(
+            err instanceof Error ? `自选股加载失败：${err.message}` : "自选股加载失败，请检查网络后重试",
+          );
+        }
       } finally {
         if (!cancelled) setLoadingWatchlist(false);
       }
@@ -192,7 +197,7 @@ export function RealtimePage() {
     try {
       const r = await fetch(`/api/realtime/watchlist/${code}`, { method: "DELETE" });
       const payload = await readJson<{ codes?: string[]; error?: string }>(r);
-      if (!r.ok) throw new Error(payload.error ?? `HTTP ${r.status}`);
+      if (!r.ok) throw new Error(apiErrorMessage(payload.error, httpStatusFallback(r.status, "移除自选股")));
       setCodes(payload.codes ?? []);
       setQuotes((prev) => {
         if (!(code in prev)) return prev;
@@ -253,7 +258,7 @@ export function RealtimePage() {
         body: JSON.stringify({ code }),
       });
       const payload = await readJson<{ codes?: string[]; error?: string }>(r);
-      if (!r.ok) throw new Error(payload.error ?? `HTTP ${r.status}`);
+      if (!r.ok) throw new Error(apiErrorMessage(payload.error, httpStatusFallback(r.status, "添加自选股")));
       const nextCodes = Array.isArray(payload.codes) ? payload.codes : codes;
       setCodes(nextCodes);
       void mergeSnapshot([code]);
@@ -273,7 +278,7 @@ export function RealtimePage() {
     setLoadingDefaults(true);
     try {
       const r = await fetch("/api/realtime/default-list", { method: "PUT" });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      if (!r.ok) throw new Error(httpStatusFallback(r.status, "加载默认关注列表"));
       const payload = await readJson<{ codes?: string[]; added?: number }>(r);
       const nextCodes = Array.isArray(payload.codes) ? payload.codes : codes;
       const addedCodes = nextCodes.filter((c) => !codes.includes(c));
@@ -288,7 +293,9 @@ export function RealtimePage() {
       }
     } catch (err) {
       console.error("load default watchlist failed:", err);
-      message.error("获取默认列表失败，请稍后重试");
+      message.error(
+        err instanceof Error ? `获取默认列表失败：${err.message}` : "获取默认列表失败，请稍后重试",
+      );
     } finally {
       setLoadingDefaults(false);
     }
@@ -311,7 +318,7 @@ export function RealtimePage() {
       void (async () => {
         try {
           const r = await fetch(`/api/stocks/search?q=${encodeURIComponent(trimmed)}`);
-          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          if (!r.ok) throw new Error(httpStatusFallback(r.status, "搜索"));
           const data = await readJson<{ items?: StockSearchHit[] }>(r);
           if (searchSeqRef.current !== seq) return;
           setHits(Array.isArray(data.items) ? data.items : []);

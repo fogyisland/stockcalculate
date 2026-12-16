@@ -4,7 +4,7 @@ import { Alert, App, Button, Modal, Skeleton } from "antd";
 import { useRouter } from "next/navigation";
 import FactorCorrelationHeatmap from "@/components/(dashboard)/FactorCorrelationHeatmap";
 import FactorAnalysisTriggerForm from "@/components/(dashboard)/FactorAnalysisTriggerForm";
-import { apiErrorMessage } from "@/lib/ui-errors";
+import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 
 interface RunsResponse {
   runs?: Array<{ runId?: string; status?: string }>;
@@ -64,7 +64,7 @@ export default function CorrelationMatrixPage() {
       const runsRes = await fetch("/api/admin/factors/runs?limit=1", { cache: "no-store" });
       const runsPayload = await readJson<RunsResponse>(runsRes);
       if (!runsRes.ok) {
-        throw new Error(apiErrorMessage(runsPayload.error, `加载运行列表失败（HTTP ${runsRes.status}）`));
+        throw new Error(apiErrorMessage(runsPayload.error, httpStatusFallback(runsRes.status, "加载运行列表")));
       }
       const latest = runsPayload.runs?.[0];
       if (seq !== requestSeqRef.current) return;
@@ -80,7 +80,7 @@ export default function CorrelationMatrixPage() {
       });
       const detail = await readJson<RunDetailResponse>(detailRes);
       if (!detailRes.ok) {
-        throw new Error(apiErrorMessage(detail.error, `加载运行详情失败（HTTP ${detailRes.status}）`));
+        throw new Error(apiErrorMessage(detail.error, httpStatusFallback(detailRes.status, "加载运行详情")));
       }
       if (seq !== requestSeqRef.current) return;
       if (!detail.resultsJson) {

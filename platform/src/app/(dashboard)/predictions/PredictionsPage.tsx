@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Input, Space, Table, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import Link from "next/link";
-import { apiErrorMessage } from "@/lib/ui-errors";
+import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 
 interface PredictionRow {
   tradeDate: string;
@@ -65,7 +65,7 @@ export function PredictionsPage() {
       const d = (await r.json().catch(() => ({}))) as PredictResponse;
       if (seq !== requestSeqRef.current) return;
       if (!r.ok) {
-        throw new Error(apiErrorMessage(d.error, `加载失败（HTTP ${r.status}）`));
+        throw new Error(apiErrorMessage(d.error, httpStatusFallback(r.status, "加载预测结果")));
       }
       setRows(Array.isArray(d.predictions) ? d.predictions : []);
     } catch (e) {
@@ -147,12 +147,11 @@ export function PredictionsPage() {
             value={limit}
             onChange={(e) => setLimit(e.target.value)}
             onBlur={() => setLimit(String(normalizeLimit(limit)))}
-            style={{ width: 96 }}
+            style={{ width: 110 }}
             min={1}
             max={200}
-            placeholder="条数"
+            placeholder="条数 1-200"
             aria-label="显示条数"
-            addonBefore="条数"
           />
           <Button
             loading={loading}

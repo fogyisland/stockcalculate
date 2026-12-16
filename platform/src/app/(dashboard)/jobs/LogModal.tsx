@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Modal, Space, Spin } from "antd";
+import { httpStatusFallback } from "@/lib/ui-errors";
 
 interface Props {
   jobId: number | null;
@@ -29,7 +30,7 @@ export function LogModal({ jobId, open, onClose }: Props) {
     if (!silent) setLoading(true);
     try {
       const response = await fetch(`/api/jobs/${id}/logs?offset=${nextOffset}&limit=${LIMIT}`);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!response.ok) throw new Error(httpStatusFallback(response.status, "加载日志"));
       let data: LogResponse = {};
       try {
         data = (await response.json()) as LogResponse;

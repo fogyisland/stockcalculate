@@ -15,6 +15,7 @@ import {
 } from "antd";
 import type { TableProps } from "antd";
 import { ReloadOutlined } from "@ant-design/icons";
+import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 import { LogModal } from "./LogModal";
 
 interface JobRecord {
@@ -151,7 +152,7 @@ export function JobsPage() {
     if (manual) setRefreshing(true);
     try {
       const response = await fetch("/api/jobs?limit=100&includeProgress=1");
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (!response.ok) throw new Error(httpStatusFallback(response.status, "刷新任务列表"));
       const data = await readJson<{ jobs?: JobRecord[]; progress?: Record<number, ProgressInfo> }>(response);
       const list = Array.isArray(data.jobs) ? data.jobs : [];
       setJobs(list);
@@ -218,7 +219,7 @@ export function JobsPage() {
         body: JSON.stringify({ taskName: triggerTask }),
       });
       const payload = await readJson<{ error?: string }>(response);
-      if (!response.ok) throw new Error(payload.error ?? `HTTP ${response.status}`);
+      if (!response.ok) throw new Error(apiErrorMessage(payload.error, httpStatusFallback(response.status, "触发任务")));
       message.success("已加入采集队列");
       await refresh();
     } catch (err) {
@@ -238,7 +239,7 @@ export function JobsPage() {
         body: JSON.stringify(values),
       });
       const payload = await readJson<{ error?: string }>(response);
-      if (!response.ok) throw new Error(payload.error ?? `HTTP ${response.status}`);
+      if (!response.ok) throw new Error(apiErrorMessage(payload.error, httpStatusFallback(response.status, "添加定时任务")));
       message.success("已添加定时任务");
       scheduleForm.resetFields();
       await refresh();
@@ -257,7 +258,7 @@ export function JobsPage() {
       const response = await fetch(`/api/jobs/schedule/${id}`, { method: "DELETE" });
       if (!response.ok) {
         const payload = await readJson<{ error?: string }>(response);
-        throw new Error(payload.error ?? `HTTP ${response.status}`);
+        throw new Error(apiErrorMessage(payload.error, httpStatusFallback(response.status, "取消定时任务")));
       }
       message.success("已取消定时任务");
       await refresh();

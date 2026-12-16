@@ -16,7 +16,7 @@ import type { ColumnsType } from "antd/es/table";
 import { ScheduleFormModal } from "./ScheduleFormModal";
 import { REPORT_TYPE_LABEL } from "@/lib/report-types";
 import type { ReportType } from "@/types/reports";
-import { apiErrorMessage } from "@/lib/ui-errors";
+import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 
 interface ScheduleParams {
   codes?: string[];
@@ -80,7 +80,7 @@ export function SchedulesPage() {
       const data = await readJson<ListResponse>(res);
       if (seq !== loadSeqRef.current) return;
       if (!res.ok) {
-        throw new Error(apiErrorMessage(data.error, `加载调度列表失败（HTTP ${res.status}）`));
+        throw new Error(apiErrorMessage(data.error, httpStatusFallback(res.status, "加载调度列表")));
       }
       setJobs(Array.isArray(data.jobs) ? data.jobs : []);
       setLoadError(null);

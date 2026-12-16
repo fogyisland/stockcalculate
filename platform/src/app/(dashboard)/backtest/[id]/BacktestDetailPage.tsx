@@ -22,7 +22,7 @@ import type {
   EquityPoint,
   TradeRow,
 } from "@/lib/backtest-types";
-import { apiErrorMessage } from "@/lib/ui-errors";
+import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 
 function formatPct(n: number | null): string {
   return n === null ? "—" : `${(n * 100).toFixed(2)}%`;
@@ -83,7 +83,7 @@ export function BacktestDetailPage() {
         return;
       }
       if (!r.ok) {
-        throw new Error(apiErrorMessage(payload.error, `加载失败（HTTP ${r.status}）`));
+        throw new Error(apiErrorMessage(payload.error, httpStatusFallback(r.status, "加载回测详情")));
       }
       setData(payload as BacktestDetailResponse);
     } catch (e) {

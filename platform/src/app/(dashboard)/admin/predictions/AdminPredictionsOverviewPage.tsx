@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Col, Row, Space, Statistic, Table, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { apiErrorMessage } from "@/lib/ui-errors";
+import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 
 interface ModelArtifactRow {
   version: string;
@@ -58,7 +58,7 @@ export function AdminPredictionsOverviewPage() {
       const d = (await r.json().catch(() => ({}))) as OverviewResponse;
       if (seq !== requestSeqRef.current) return;
       if (!r.ok) {
-        throw new Error(apiErrorMessage(d.error, `加载失败（HTTP ${r.status}）`));
+        throw new Error(apiErrorMessage(d.error, httpStatusFallback(r.status, "加载预测概览")));
       }
       const modelRows = Array.isArray(d.models) ? d.models : [];
       const backtestRows = Array.isArray(d.latestBacktest) ? d.latestBacktest : [];

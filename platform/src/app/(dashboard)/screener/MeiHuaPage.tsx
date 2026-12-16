@@ -20,7 +20,7 @@ import {
 } from "antd";
 import type { TableProps } from "antd";
 import { HexagramSvg } from "@/components/HexagramSvg";
-import { apiErrorMessage } from "@/lib/ui-errors";
+import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 
 /* Types — mirror the POST /api/screener/meihua response shape. */
 
@@ -137,7 +137,7 @@ export function MeiHuaPage() {
       if (id !== reqIdRef.current) return;
       if (!r.ok) {
         const body: ApiError | undefined = await r.json().catch(() => undefined);
-        const msg = apiErrorMessage(body?.error, `请求失败（HTTP ${r.status}）`);
+        const msg = apiErrorMessage(body?.error, httpStatusFallback(r.status, "梅花易数起卦"));
         setResult(null);
         setError(msg);
         message.error(msg);
@@ -373,6 +373,7 @@ export function MeiHuaPage() {
                       columns={stockColumns}
                       dataSource={record.stocks}
                       pagination={false}
+                      scroll={{ x: 420 }}
                       showHeader
                     />
                   ),

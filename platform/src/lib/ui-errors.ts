@@ -49,6 +49,18 @@ const ERROR_LABELS: Record<string, string> = {
   "meihua query failed": "梅花易数起卦失败，请稍后重试",
 };
 
+export function httpStatusFallback(status: number, action = "请求"): string {
+  if (status === 401) return "登录状态已失效，请重新登录";
+  if (status === 403) return "没有权限执行该操作";
+  if (status === 404) return "资源不存在或已被删除";
+  if (status === 408) return "请求超时，请稍后重试";
+  if (status === 409) return "操作冲突，请刷新后重试";
+  if (status === 429) return "操作过于频繁，请稍后重试";
+  if (status >= 500) return "服务暂时不可用，请稍后重试";
+  if (status >= 400) return "请求失败，请检查后重试";
+  return `${action}失败，请稍后重试`;
+}
+
 export function apiErrorMessage(raw: unknown, fallback = "操作失败"): string {
   if (typeof raw !== "string") return fallback;
   const key = raw.trim();
@@ -56,7 +68,8 @@ export function apiErrorMessage(raw: unknown, fallback = "操作失败"): string
   const mapped = ERROR_LABELS[key];
   if (mapped) return mapped;
   if (key.startsWith("factor not found")) return "因子不存在或未启用";
-  if (key.startsWith("HTTP ")) return key;
+  const httpMatch = /^HTTP\s+(\d{3})$/i.exec(key);
+  if (httpMatch) return httpStatusFallback(Number(httpMatch[1]));
   return key;
 }
 

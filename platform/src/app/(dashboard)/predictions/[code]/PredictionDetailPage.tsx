@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Space, Table, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { apiErrorMessage } from "@/lib/ui-errors";
+import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 
 interface PredictionHistoryRow {
   tradeDate: string;
@@ -82,7 +82,7 @@ export function PredictionDetailPage({ code }: { code: string }) {
       const d = (await r.json().catch(() => ({}))) as PredictionDetailResponse;
       if (seq !== historySeqRef.current) return;
       if (!r.ok) {
-        throw new Error(apiErrorMessage(d.error, `加载历史预测失败（HTTP ${r.status}）`));
+        throw new Error(apiErrorMessage(d.error, httpStatusFallback(r.status, "加载历史预测")));
       }
       setHistory(Array.isArray(d.history) ? d.history : []);
     } catch (e) {
@@ -105,7 +105,7 @@ export function PredictionDetailPage({ code }: { code: string }) {
       const d = (await r.json().catch(() => ({}))) as FactorDetailResponse;
       if (seq !== factorsSeqRef.current) return;
       if (!r.ok) {
-        throw new Error(apiErrorMessage(d.error, `加载当日因子失败（HTTP ${r.status}）`));
+        throw new Error(apiErrorMessage(d.error, httpStatusFallback(r.status, "加载当日因子")));
       }
       setFactors(Array.isArray(d.factors) ? d.factors : []);
     } catch (e) {

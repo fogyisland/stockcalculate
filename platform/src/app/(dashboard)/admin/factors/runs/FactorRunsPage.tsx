@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, App, Button, Modal, Skeleton, Table, Tag } from "antd";
 import type { FactorAnalysisRunRow } from "@/lib/factor-analysis-types";
-import { apiErrorMessage } from "@/lib/ui-errors";
+import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 
 interface RunsResponse {
   runs?: FactorAnalysisRunRow[];
@@ -46,7 +46,7 @@ export default function FactorRunsPage() {
       const data = await readJson<RunsResponse>(res);
       if (seq !== loadSeqRef.current) return;
       if (!res.ok) {
-        throw new Error(apiErrorMessage(data.error, `加载运行历史失败（HTTP ${res.status}）`));
+        throw new Error(apiErrorMessage(data.error, httpStatusFallback(res.status, "加载运行历史")));
       }
       setRuns(Array.isArray(data.runs) ? data.runs : []);
       setError(null);
@@ -80,7 +80,7 @@ export default function FactorRunsPage() {
         const data = await readJson<RunDetailResponse>(res);
         if (seq !== detailSeqRef.current) return;
         if (!res.ok) {
-          throw new Error(apiErrorMessage(data.error, `加载运行结果失败（HTTP ${res.status}）`));
+          throw new Error(apiErrorMessage(data.error, httpStatusFallback(res.status, "加载运行结果")));
         }
         if (!data.resultsJson) {
           setDetail("(no results yet)");

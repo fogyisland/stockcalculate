@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, App, Button, Checkbox, Form, Input, Modal, Switch } from "antd";
-import { apiErrorMessage } from "@/lib/ui-errors";
+import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 
 export interface UserFormValues {
   username: string;
@@ -41,7 +41,7 @@ export function UserFormModal({ open, mode, initial, onCancel, onSaved }: Props)
         error?: string;
       };
       if (seq !== rolesSeqRef.current) return;
-      if (!r.ok) throw new Error(apiErrorMessage(payload.error, `HTTP ${r.status}`));
+      if (!r.ok) throw new Error(apiErrorMessage(payload.error, httpStatusFallback(r.status, "加载角色列表")));
       setRoles(Array.isArray(payload.roles) ? payload.roles : []);
       setRolesError(null);
     } catch (err) {

@@ -20,6 +20,7 @@ import {
 } from "@ant-design/icons";
 import Link from "next/link";
 import { maskProxyUrl } from "@/lib/network-settings-logic";
+import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 import {
   DEFAULT_REALTIME_DAEMON_CONFIG,
   type DaemonAction,
@@ -138,7 +139,7 @@ export function RealtimeDaemonPage() {
       const res = await fetch("/api/admin/realtime-daemon", { cache: "no-store" });
       const payload = await readStatusJson(res);
       if (!res.ok || !payload.status) {
-        throw new Error(payload.error ?? `HTTP ${res.status}`);
+        throw new Error(apiErrorMessage(payload.error, httpStatusFallback(res.status, "加载守护进程状态")));
       }
       if (!mountedRef.current) return;
       if (seq !== requestSeqRef.current) return;
@@ -198,7 +199,7 @@ export function RealtimeDaemonPage() {
       });
       const payload = await readStatusJson(res);
       if (!res.ok || !payload.status) {
-        throw new Error(payload.error ?? `HTTP ${res.status}`);
+        throw new Error(apiErrorMessage(payload.error, httpStatusFallback(res.status, "保存守护进程配置")));
       }
       formDirtyRef.current = false;
       appliedKeyRef.current = configKey(payload.status.config);
@@ -229,7 +230,7 @@ export function RealtimeDaemonPage() {
       });
       const payload = await readStatusJson(res);
       if (!res.ok || !payload.status) {
-        throw new Error(payload.error ?? `HTTP ${res.status}`);
+        throw new Error(apiErrorMessage(payload.error, httpStatusFallback(res.status, "守护进程操作")));
       }
       setStatus(payload.status);
       setError(null);

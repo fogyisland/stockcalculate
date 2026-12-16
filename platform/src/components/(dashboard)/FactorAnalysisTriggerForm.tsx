@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { App, Form, DatePicker, InputNumber, Button } from "antd";
 import dayjs from "dayjs";
-import { apiErrorMessage } from "@/lib/ui-errors";
+import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 
 interface Props {
   onTriggered?: () => void;
@@ -34,7 +34,9 @@ export default function FactorAnalysisTriggerForm({ onTriggered }: Props) {
         onTriggered?.();
         router.push(`/jobs?jobId=${encodeURIComponent(String(data.jobId))}`);
       } else {
-        message.error(apiErrorMessage(data.error, `提交失败 (HTTP ${res.status})`));
+        message.error(
+          `提交失败：${apiErrorMessage(data.error, httpStatusFallback(res.status, "提交因子分析"))}`,
+        );
       }
     } catch (err) {
       console.error("trigger factor analysis failed:", err);

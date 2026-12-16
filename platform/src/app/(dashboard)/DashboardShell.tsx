@@ -292,7 +292,9 @@ export function DashboardShell({ username, displayName, permissions, children }:
   const pageTitle = resolvePageTitle(pathname);
 
   return (
-    <Layout className="app-shell">
+    <Layout
+      className={`app-shell${isMobile && !collapsed ? " app-shell-sider-open" : ""}`}
+    >
       <a href="#app-main" className="skip-link">
         跳到主要内容
       </a>

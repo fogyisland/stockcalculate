@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { App, Form, DatePicker, Select, Button } from "antd";
 import dayjs, { type Dayjs } from "dayjs";
-import { apiErrorMessage } from "@/lib/ui-errors";
+import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 
 const STRATEGIES = [
   { label: "Top 5 Strong", value: "topN_5_strong" },
@@ -60,8 +60,10 @@ export default function BacktestTriggerForm({
         job?: { id?: number };
       };
       if (r.status !== 201 || !body.job?.id) {
-        const raw = body.error ?? body.message ?? `HTTP ${r.status}`;
-        message.error(`提交失败：${apiErrorMessage(raw, `HTTP ${r.status}`)}`);
+        const raw = body.error ?? body.message;
+        message.error(
+          `提交失败：${apiErrorMessage(raw, httpStatusFallback(r.status, "提交回测"))}`,
+        );
         return;
       }
       message.success(`回测任务已提交 #${body.job.id}`);

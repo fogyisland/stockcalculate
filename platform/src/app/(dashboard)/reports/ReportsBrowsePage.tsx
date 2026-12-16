@@ -4,7 +4,7 @@ import { Alert, Button, Card, Space, Table, Tabs, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { REPORT_TYPES, REPORT_TYPE_LABEL } from "@/lib/report-types";
 import type { ReportType } from "@/types/reports";
-import { apiErrorMessage } from "@/lib/ui-errors";
+import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 
 const PAGE_SIZE = 20;
 
@@ -48,7 +48,7 @@ export function ReportsBrowsePage() {
         const data = (await res.json().catch(() => ({}))) as ReportsResponse;
         if (seq !== requestSeqRef.current) return;
         if (!res.ok) {
-          throw new Error(apiErrorMessage(data.error, `加载报告失败（HTTP ${res.status}）`));
+          throw new Error(apiErrorMessage(data.error, httpStatusFallback(res.status, "加载报告")));
         }
         setRows(Array.isArray(data.reports) ? data.reports : []);
         setTotal(typeof data.total === "number" ? data.total : 0);

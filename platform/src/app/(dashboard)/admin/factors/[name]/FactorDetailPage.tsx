@@ -7,7 +7,7 @@ import FactorDecileChart from "@/components/(dashboard)/FactorDecileChart";
 import FactorCoverageChart from "@/components/(dashboard)/FactorCoverageChart";
 import RawValuesDistribution from "@/components/(dashboard)/RawValuesDistribution";
 import type { FactorDetailResponse } from "@/lib/factor-analysis-types";
-import { apiErrorMessage } from "@/lib/ui-errors";
+import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 
 interface ErrorPayload {
   error?: string;
@@ -51,7 +51,7 @@ export default function FactorDetailPage({ factorName }: { factorName: string })
       if (!res.ok) {
         const payload = (await res.json().catch(() => ({}))) as ErrorPayload;
         throw new Error(
-          apiErrorMessage(payload.error, `加载失败（HTTP ${res.status}）`),
+          apiErrorMessage(payload.error, httpStatusFallback(res.status, "加载因子详情")),
         );
       }
       const payload = (await res.json()) as FactorDetailResponse;

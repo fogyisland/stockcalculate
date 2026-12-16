@@ -13,7 +13,7 @@ import { CronExpressionParser } from "cron-parser";
 import dayjs from "dayjs";
 import { REPORT_TYPES, REPORT_TYPE_LABEL } from "@/lib/report-types";
 import type { ReportType } from "@/types/reports";
-import { apiErrorMessage } from "@/lib/ui-errors";
+import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 
 interface ScheduleParams {
   codes?: string[];
@@ -138,7 +138,7 @@ export function ScheduleFormModal({ editing, onClose, onSaved }: Props) {
       });
       const payload = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
-        message.error(apiErrorMessage(payload.error, `保存失败（HTTP ${res.status}）`));
+        message.error(apiErrorMessage(payload.error, httpStatusFallback(res.status, "保存调度")));
         return;
       }
       message.success("已保存");

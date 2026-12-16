@@ -11,6 +11,7 @@ import {
   maskProxyUrl,
   resolveGlobalProxyUrl,
 } from "@/lib/network-settings-logic";
+import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 import {
   PROXY_SCOPE_KEYS,
   PROXY_SCOPE_OPTIONS,
@@ -117,7 +118,7 @@ export function NetworkSettingsPage() {
       const res = await fetch("/api/admin/network", { cache: "no-store" });
       const payload = await readJson<InfoResponse>(res);
       if (!res.ok || !payload.settings || !payload.environment) {
-        throw new Error(payload.error ?? `HTTP ${res.status}`);
+        throw new Error(apiErrorMessage(payload.error, httpStatusFallback(res.status, "加载网络代理配置")));
       }
       if (!mountedRef.current) return;
       const next: NetworkInfo = {
@@ -176,7 +177,7 @@ export function NetworkSettingsPage() {
       });
       const payload = await readJson<InfoResponse>(res);
       if (!res.ok || !payload.settings || !payload.environment) {
-        throw new Error(payload.error ?? `HTTP ${res.status}`);
+        throw new Error(apiErrorMessage(payload.error, httpStatusFallback(res.status, "保存代理配置")));
       }
       const next: NetworkInfo = {
         settings: payload.settings,
@@ -218,7 +219,7 @@ export function NetworkSettingsPage() {
       });
       const payload = await readJson<TestResponse>(res);
       if (!res.ok || !payload.result) {
-        throw new Error(payload.error ?? `HTTP ${res.status}`);
+        throw new Error(apiErrorMessage(payload.error, httpStatusFallback(res.status, "代理检测")));
       }
       setTestResult(payload.result);
       message[payload.result.ok ? "success" : "warning"](

@@ -5,7 +5,7 @@ import { Alert, Button, Card, Space, Table, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import BacktestTriggerForm from "@/components/(dashboard)/BacktestTriggerForm";
 import type { BacktestRunRow, BacktestListResponse } from "@/lib/backtest-types";
-import { apiErrorMessage } from "@/lib/ui-errors";
+import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 
 const PAGE_SIZE = 20;
 
@@ -44,7 +44,7 @@ export function BacktestPage() {
       };
       if (seq !== requestSeqRef.current) return;
       if (!r.ok) {
-        throw new Error(apiErrorMessage(d.error, `加载失败（HTTP ${r.status}）`));
+        throw new Error(apiErrorMessage(d.error, httpStatusFallback(r.status, "加载回测记录")));
       }
       setRuns(Array.isArray(d.runs) ? d.runs : []);
       setTotal(typeof d.total === "number" ? d.total : 0);

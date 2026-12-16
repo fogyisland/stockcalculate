@@ -14,6 +14,7 @@ import {
 } from "@ant-design/icons";
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { httpStatusFallback } from "@/lib/ui-errors";
 
 interface JobRecord {
   id: number;
@@ -315,7 +316,7 @@ export function DashboardOverview() {
       if (manual) setRefreshing(true);
       try {
         const response = await fetch("/api/dashboard/stats", { cache: "no-store" });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        if (!response.ok) throw new Error(httpStatusFallback(response.status, "加载概览"));
         const data: DashboardStats = await response.json();
         if (seq !== requestSeqRef.current) return;
         setStats(data);

@@ -1989,6 +1989,12 @@ a {
     backdrop-filter: blur(2px);
   }
 
+  /* 首屏未完成 hydration 时默认隐藏侧栏，避免窄屏先闪出整幅导航；
+     只有用户主动展开（.app-shell-sider-open）才显示为抽屉。 */
+  .app-shell:not(.app-shell-sider-open) .app-sider.ant-layout-sider {
+    display: none;
+  }
+
   .app-shell .app-sider.ant-layout-sider {
     position: fixed !important;
     top: 0;

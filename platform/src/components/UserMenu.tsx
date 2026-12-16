@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import type { MenuProps } from "antd";
+import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 
 const { Text } = Typography;
 
@@ -30,12 +31,15 @@ export function UserMenu({ username, displayName }: Props) {
     setLoggingOut(true);
     try {
       const res = await fetch("/api/auth/logout", { method: "POST" });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        const payload = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(apiErrorMessage(payload.error, httpStatusFallback(res.status, "退出登录")));
+      }
       router.replace("/login");
       router.refresh();
     } catch (err) {
       console.error("logout failed:", err);
-      message.error("退出登录失败，请重试");
+      message.error(err instanceof Error ? `退出登录失败：${err.message}` : "退出登录失败，请重试");
     } finally {
       setLoggingOut(false);
     }

@@ -25,7 +25,7 @@ import {
 } from "antd";
 import type { TableProps } from "antd";
 import type { ScreenFilter, ScreenRow, SortSpec } from "@/lib/data-service";
-import { apiErrorMessage } from "@/lib/ui-errors";
+import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 import { MeiHuaPage } from "./MeiHuaPage";
 
 /**
@@ -460,7 +460,7 @@ export function TechnicalScreener() {
         if (id !== reqId.current) return;
         if (!r.ok) {
           const e: { error?: string } = await r.json().catch(() => ({}));
-          const detail = apiErrorMessage(e.error, `HTTP ${r.status}`);
+          const detail = apiErrorMessage(e.error, httpStatusFallback(r.status, "选股查询"));
           setResults(null);
           setQueryError(detail);
           return;

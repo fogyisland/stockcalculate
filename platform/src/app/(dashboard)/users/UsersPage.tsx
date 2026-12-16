@@ -17,7 +17,7 @@ import {
   Typography
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { apiErrorMessage } from "@/lib/ui-errors";
+import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 import { UserFormModal, type UserFormValues } from "./UserFormModal";
 
 interface UserRow {
@@ -73,7 +73,7 @@ export function UsersPage() {
       };
       if (seq !== loadSeqRef.current) return;
       if (!r.ok) {
-        throw new Error(apiErrorMessage(payload.error, `HTTP ${r.status}`));
+        throw new Error(apiErrorMessage(payload.error, httpStatusFallback(r.status, "加载用户列表")));
       }
       setUsers(Array.isArray(payload.users) ? payload.users : []);
       setLoadError(null);

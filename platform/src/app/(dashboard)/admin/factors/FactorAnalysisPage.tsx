@@ -6,7 +6,7 @@ import FactorAnalysisTriggerForm from "@/components/(dashboard)/FactorAnalysisTr
 import FactorCatalogTable from "@/components/(dashboard)/FactorCatalogTable";
 import FactorIcIrTable from "@/components/(dashboard)/FactorIcIrTable";
 import type { FactorCatalogRow, FactorIcIrRow } from "@/lib/factor-analysis-types";
-import { apiErrorMessage } from "@/lib/ui-errors";
+import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 
 interface CatalogResponse {
   rows?: FactorCatalogRow[];
@@ -49,7 +49,7 @@ export default function FactorAnalysisPage() {
       const catalogPayload = await readJson<CatalogResponse>(catalogRes);
       if (!catalogRes.ok) {
         throw new Error(
-          apiErrorMessage(catalogPayload.error, `加载因子目录失败（HTTP ${catalogRes.status}）`),
+          apiErrorMessage(catalogPayload.error, httpStatusFallback(catalogRes.status, "加载因子目录")),
         );
       }
       const catalogRows = Array.isArray(catalogPayload.rows) ? catalogPayload.rows : [];
@@ -58,7 +58,7 @@ export default function FactorAnalysisPage() {
       const runsPayload = await readJson<RunsResponse>(runsRes);
       if (!runsRes.ok) {
         throw new Error(
-          apiErrorMessage(runsPayload.error, `加载运行历史失败（HTTP ${runsRes.status}）`),
+          apiErrorMessage(runsPayload.error, httpStatusFallback(runsRes.status, "加载运行历史")),
         );
       }
       const latest = runsPayload.runs?.[0];
@@ -71,7 +71,7 @@ export default function FactorAnalysisPage() {
         const detail = await readJson<RunDetailResponse>(detailRes);
         if (!detailRes.ok) {
           throw new Error(
-            apiErrorMessage(detail.error, `加载 IC/IR 结果失败（HTTP ${detailRes.status}）`),
+            apiErrorMessage(detail.error, httpStatusFallback(detailRes.status, "加载 IC/IR 结果")),
           );
         }
         icirRows = Array.isArray(detail.icIr) ? detail.icIr : [];

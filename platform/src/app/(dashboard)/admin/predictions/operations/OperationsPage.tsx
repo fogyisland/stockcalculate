@@ -11,7 +11,7 @@ import {
   Typography,
 } from "antd";
 import Link from "next/link";
-import { apiErrorMessage } from "@/lib/ui-errors";
+import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 
 interface JobRow {
   id: number;
@@ -141,7 +141,7 @@ export function OperationsPage() {
       const r = await fetch(`/api/admin/predictions/${cmd}`, { method: "POST" });
       const d = (await r.json().catch(() => ({}))) as { job?: JobRow; error?: string };
       if (!r.ok) {
-        message.error(`失败：${apiErrorMessage(d.error ?? r.statusText, `HTTP ${r.status}`)}`);
+        message.error(`失败：${apiErrorMessage(d.error, httpStatusFallback(r.status))}`);
         return;
       }
       if (!d.job) {
