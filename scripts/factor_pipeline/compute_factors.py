@@ -822,6 +822,34 @@ def backfill_parquet_factors(end_date_yyyymmdd: str, window_days: int = 120) -> 
     return len(payload)
 
 
+def backfill_parquet_factors_with_zscore(
+    end_date_yyyymmdd: str,
+    window_days: int = 120,
+) -> dict[str, int]:
+    """Backfill the 9 parquet factors **and** their rolling 60d z-score.
+
+    ``backfill_parquet_factors`` only writes the raw ``factorValue``; the
+    z-score needs a second pass over every (code, factor) series, which is
+    why it runs once at the end instead of once per trading day (the
+    per-day ``compute_all`` path would rewrite the whole series each time).
+
+    Returns:
+        ``{"rows_written": int, "zscore_rows": int}`` — the number of
+        backfilled raw rows and the number of z-score rows rewritten.
+    """
+    rows_written = backfill_parquet_factors(end_date_yyyymmdd, window_days=window_days)
+    log.info(
+        "backfill: %d raw rows written; restandardising %d factor series",
+        rows_written,
+        len(PARQUET_FACTOR_NAMES),
+    )
+    counts = _restandardise(list(PARQUET_FACTOR_NAMES))
+    return {
+        "rows_written": rows_written,
+        "zscore_rows": sum(counts.values()),
+    }
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------

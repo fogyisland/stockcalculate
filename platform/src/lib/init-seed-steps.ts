@@ -18,6 +18,7 @@ import {
 } from "@/lib/init-seed-catalog";
 import {
   computeBacktestMetrics,
+  parseVersionTimestamp,
   type BacktestTrade,
 } from "@/lib/init-seed-calc";
 import {
@@ -555,6 +556,31 @@ export async function seedBacktestRuns(): Promise<SeedStepOutcome> {
     };
   }
 
+  // Historical runs were produced by whichever model was active at that
+  // time — stamping them all with the *current* active model would rewrite
+  // history (e.g. the August runs were scored with v20260815160203).
+  // Resolve the applicable model per directory from the model artefacts on
+  // disk, falling back to the active model when nothing precedes the run.
+  const modelVersions = (await loadModelMetrics(warnings))
+    .map((entry) => ({ version: entry.version, at: parseVersionTimestamp(entry.version) }))
+    .filter(
+      (entry): entry is { version: string; at: Date } => entry.at !== null,
+    )
+    .sort((left, right) => left.at.getTime() - right.at.getTime());
+
+  const resolveModelVersion = (runAt: Date): string => {
+    let resolved: string | null = null;
+    let resolvedAt = Number.NEGATIVE_INFINITY;
+    for (const entry of modelVersions) {
+      const stamp = entry.at.getTime();
+      if (stamp <= runAt.getTime() && stamp > resolvedAt) {
+        resolvedAt = stamp;
+        resolved = entry.version;
+      }
+    }
+    return resolved ?? activeModel.version;
+  };
+
   const existingRows = await prisma.backtestRun.findMany({
     select: {
       runId: true,
@@ -602,7 +628,7 @@ export async function seedBacktestRuns(): Promise<SeedStepOutcome> {
             conn,
             dir.dirName,
             source,
-            activeModel.version,
+            resolveModelVersion(dir.createdAt),
           );
           processed += 1;
           const current = existingByRunId.get(next.runId);
@@ -667,8 +693,8 @@ export async function seedBacktestRuns(): Promise<SeedStepOutcome> {
     skipped,
     total: totalPairs,
     message:
-      `${dirs.length} 个回测目录 · ${processed} 条策略结果 · 模型 ${activeModel.version}` +
-      warningText,
+      `${dirs.length} 个回测目录 · ${processed} 条策略结果 · ` +
+      `按运行时点匹配模型版本${warningText}`,
   };
 }
 

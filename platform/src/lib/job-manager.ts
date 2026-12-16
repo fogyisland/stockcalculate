@@ -615,11 +615,21 @@ function buildCommand(
         pipelineCmd?: string;
         endDate?: string;
         lookback?: number;
+        trainEnd?: string;
+        trainStart?: string;
       };
       const args: string[] = ["-u", "-m", "factor_pipeline", fp.pipelineCmd ?? ""];
       if (fp.pipelineCmd === "factor_analysis") {
         if (fp.endDate) args.push("--date", fp.endDate);
         if (typeof fp.lookback === "number") args.push("--lookback", String(fp.lookback));
+      }
+      if (fp.pipelineCmd === "retrain") {
+        // Optional training window. The pipeline needs factor coverage on
+        // at least ~60 trading days for the rolling z-score, so an
+        // operator may target a window instead of the default 365-day
+        // look-back ending today.
+        if (fp.trainEnd) args.push("--train-end", fp.trainEnd);
+        if (fp.trainStart) args.push("--train-start", fp.trainStart);
       }
       return { cmd: resolvePythonBin(), args };
     }

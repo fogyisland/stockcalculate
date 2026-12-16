@@ -32,7 +32,20 @@ function todayInBeijing(): string {
 export const GET = apiHandler(async (req: NextRequest) => {
   await requirePermission("report:export");
   const rawDate = req.nextUrl.searchParams.get("date");
-  const date = normalizeTradeDate(rawDate) || todayInBeijing();
+  const requested = normalizeTradeDate(rawDate);
+  // Without an explicit date we serve the newest trade date that actually
+  // has predictions. The predict cron runs after the close, so between the
+  // close and the cron (or when the parquet spine lags by a day — e.g. the
+  // daily download has not finished yet) "today" has no rows and the page
+  // would look empty even though yesterday's predictions are available.
+  let date = requested;
+  if (!date) {
+    const latest = await prisma.prediction.findFirst({
+      orderBy: { tradeDate: "desc" },
+      select: { tradeDate: true },
+    });
+    date = latest?.tradeDate ?? todayInBeijing();
+  }
   const limitRaw = req.nextUrl.searchParams.get("limit");
   // Clamp to [1, 200] — caller mistakes (limit=99999) shouldn't DOS the DB.
   const limit = Math.min(200, Math.max(1, Number(limitRaw ?? "20") || 20));

@@ -253,7 +253,7 @@ export async function scanSnapshotCounts(
   };
 }
 
-const INSERT_CHUNK_SIZE = 500;
+const INSERT_CHUNK_SIZE = 2000;
 
 async function insertInChunks<T>(
   rows: T[],

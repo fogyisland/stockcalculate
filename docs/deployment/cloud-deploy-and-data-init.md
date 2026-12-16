@@ -17,13 +17,14 @@ python scripts/package_up.py --include-daily   # 额外把 data/daily 打进包�
 
 | 路径 | 内容 | 体积 |
 |---|---|---|
-| `Up/platform/` | 平台源码（不含 `node_modules` / `.next` / `.env`） | 1.3 MB |
+| `Up/platform/` | 平台源码（不含 `node_modules` / `.next` / `.env`） | 1.4 MB |
 | `Up/scripts/` | Python 因子流水线 + 报告字体 `NotoSansSC-Regular.ttf` | 18.2 MB |
-| `Up/docs/` | 本文档副本 `cloud-deploy-and-data-init.md` | 10 KB |
+| `Up/docs/` | 本文档副本 `cloud-deploy-and-data-init.md` | 12 KB |
 | `Up/data/` | `stock_list.csv` + `factor_models/` + `factors/backtest/` | 4.8 MB |
+| `Up/platform/prisma/seed-snapshots/` | 采集数据快照（含 72.5 万行每日因子值） | 9.1 MB |
 | `Up/sync-data.sh` / `.ps1` | 单独同步 `data/daily`（1.2 GiB，未随包携带） | < 1 KB |
 | `Up/README.md` / `MANIFEST.txt` | 包说明与逐文件体积清单 | ~26 KB |
-| 合计 | 349 个文件 | **≈ 23.4 MB** |
+| 合计 | 349 个文件 | **≈ 33 MB** |
 
 `Up/` 是**生成产物**（已写入 `.gitignore`，不入 Git），用 rsync/scp 把整个目录推到服务器即可；
 服务器只负责构建与启动，不跑 lint / tsc / test。
@@ -77,11 +78,14 @@ python scripts/package_up.py --include-daily   # 额外把 data/daily 打进包�
 
 | 数据 | 体积 | 用途 | 缺失后果 |
 |---|---|---|---|
-| `data/daily/`（4,599 个 parquet） | 1.18 GiB | 股票池 Top 1000 | 股票池步骤显示"无源"并跳过 |
-| `data/factor_models/`（`.cbm` + `_metrics.json`） | 4.0 MB | 模型产物登记 | 模型步骤跳过 |
-| `data/factors/backtest/bt_*` | 0.4 MB | 35 条回测结果 | 回测步骤跳过 |
+| `data/daily/`（4,599 个 parquet） | 1.18 GiB | 股票池 Top 1000 + 每日因子回填 | 股票池步骤显示"无源"并跳过；重训无法产出模型 |
+| `data/factor_models/`（`.cbm` + `_metrics.json`） | 8.0 MB | 模型产物登记（现为 v1 + v2 两版） | 模型步骤跳过 |
+| `data/factors/backtest/bt_*` | 0.4 MB | 40 条回测结果 | 回测步骤跳过 |
 | `data/stock_list.csv` | 0.34 MB | 股票名称 | 名称列写空字符串 |
 | `data/derived/` | — | 选股快照缓存 | 由平台自动重建 |
+
+> `platform/prisma/seed-snapshots/daily-factors.json.gz`（9.0 MB / 72.5 万行）
+> 已随包携带每日因子历史，因此云端初始化后**无需再跑回填**即可直接重训与预测。
 
 依赖未发生变化（`package.json` 仅新增一行测试脚本），**无需安装新依赖**。
 
@@ -151,9 +155,9 @@ npm start                                  # tsx server.ts --prod，监听 9001
 | 2 | 因子目录 | `seed_factor_catalog.py`（内嵌 39 条） | 已存在则仅更新定义字段，保留 `enabled` 开关与 `createdAt` |
 | 3 | 模型产物 | `data/factor_models/*_metrics.json` | 按版本 upsert；最新版本置 `isActive=1` |
 | 4 | 股票池（Top 1000） | `data/daily/*.parquet` + `data/stock_list.csv` | DuckDB 复刻 `universe.py` 口径；按 `(weekStart, code)` upsert |
-| 5 | 回测结果 | `data/factors/backtest/bt_*/*.parquet` | 按 `runId = <目录>_<策略>` upsert；指标复刻 `backtest.py::_metrics` |
+| 5 | 回测结果 | `data/factors/backtest/bt_*/*.parquet` | 按 `runId = <目录>_<策略>` upsert；指标复刻 `backtest.py::_metrics`；**模型版本按运行时点匹配**（历史回测不会被改成当前 active 模型） |
 | 6 | 因子定时任务 | `platform/src/lib/factor-jobs.ts` | 调用 `ensureFactorCrons()`，8 条 Cron 已存在即跳过 |
-| 7 | 采集数据快照 | `platform/prisma/seed-snapshots/*.json.gz` | `skipDuplicates` 仅补齐缺失行，已有行不覆盖 |
+| 7 | 采集数据快照 | `platform/prisma/seed-snapshots/*.json.gz` | `skipDuplicates` 仅补齐缺失行，已有行不覆盖（当前 729,719 行） |
 
 ### 耗时与并发
 
@@ -191,16 +195,38 @@ curl -s -b /tmp/sp_cookie.txt -X POST http://127.0.0.1:9001/api/admin/init
 | `user` | 2（admin / viewer） |
 | `userrole` | 2 |
 | `factorcatalog` | 39 |
-| `modelartifact` | 1（最新版本 `isActive=1`） |
+| `modelartifact` | 2（`v20260815160203` 非 active、`v20261216211930` active） |
 | `stockuniverse` | 1000（当前周起始的 Monday） |
-| `backtestrun` | 35（7 个有效回测目录 × 5 个策略） |
+| `backtestrun` | 40（8 个有效回测目录 × 5 个策略；历史行沿用其当时的模型版本） |
 | `collectionjob` | ≥ 8（8 条因子 Cron + 历史任务） |
 | `announcement` | 2818 |
 | `regulatoryevent` | 1472 |
 | `marketsentimentdaily` | 1 |
-| `dailyfactor` | 100 |
+| `dailyfactor` | 725,428（82 个交易日 × 12 个因子，含 111,061 行 z-score） |
+| `prediction` | 899（需执行一次 predict，见下节） |
 
 页面与接口的权限校验：`viewer` 访问 `/api/admin/init` 返回 `403`，访问 `/admin/init` 会被重定向到 `/dashboard`。
+
+---
+
+## 5.1 重训与预测（因子流水线）
+
+滚动 60 日 z-score 需要每个（股票, 因子）至少 60 个交易日观测，否则训练矩阵为空、重训无法产出模型。
+初始化后的快照已包含 82 个交易日的因子历史（72.5 万行），因此**云端无需再回填**即可直接重训。
+
+| 目的 | 命令 | 说明 |
+|---|---|---|
+| 回填因子历史（仅在缺少历史时才需要） | `python -m factor_pipeline backfill --date 2026-12-15 --window 120` | 写入 9 个 parquet 派生因子 + 重算 z-score；约 25 分钟 / 72.5 万行 |
+| 重训模型 | `python -m factor_pipeline retrain --train-end 20261215 --train-start 20261116` | 产出新版本并置 `isActive=1`；也可在「预测管理 → 触发操作」填写训练窗口后点「立即重训模型」 |
+| 预测 | `python -m factor_pipeline predict --date 20261215` | 写入 `prediction` 表（本次 899 行：strong 2 / mid 745 / weak 152） |
+| 回测 | `python -m factor_pipeline backtest` | 按 5 个策略写入 `backtestrun` |
+
+要点：
+
+- **空结果即失败**：重训若没有产出模型会以非零码退出，任务标记 `failed` 并写明原因（不再"假成功"）。
+- **模型版本按时间匹配**：初始化重建历史回测时，会把每条回测归到它当时的模型版本，不会一律改成当前 active 模型。
+- **Python 输出为 UTF-8**：服务端 spawn 时注入 `PYTHONIOENCODING=utf-8` / `PYTHONUTF8=1` 并加 `-u`，中文日志与报错在「采集管理」日志里正常显示。
+- 预测页默认展示 `prediction` 表里最新交易日的数据（收盘后 cron 17:00 才产出当天结果），页面右上角会标注该交易日。
 
 ---
 
@@ -214,7 +240,8 @@ curl -s -b /tmp/sp_cookie.txt -X POST http://127.0.0.1:9001/api/admin/init
 python scripts/export_seed_snapshots.py
 ```
 
-输出到 `platform/prisma/seed-snapshots/*.json.gz`（公告 2,818 · 监管 1,472 · 情绪 1 · 因子值 100 → 合计 4,391 行，压缩后约 145 KB），提交并同步到目标机后再执行一次初始化即可补齐。
+输出到 `platform/prisma/seed-snapshots/*.json.gz`（公告 2,818 · 监管 1,472 · 情绪 1 · 因子值 725,428 → 合计 729,719 行，
+压缩后约 9.1 MB），提交并同步到目标机后再执行一次初始化即可补齐。
 
 ### 定时任务不重复
 

@@ -19,6 +19,7 @@ JobManager also keys off exit code, so a subcommand that prints
 from __future__ import annotations
 
 import logging
+import os
 import sys
 import traceback
 from datetime import datetime, timedelta
@@ -43,6 +44,24 @@ def _today_yyyymmdd() -> str:
 
 def _today_iso() -> str:
     return datetime.now().strftime("%Y-%m-%d")
+
+
+def _arg_value(flag: str, default: str) -> str:
+    """Read ``flag value`` from argv without pulling in argparse.
+
+    The Node JobManager invokes this module as
+    ``python -m factor_pipeline <command> [args]``; optional flags are
+    consumed here so a subcommand can be pointed at a specific trading
+    date (e.g. ``backfill --date 2026-12-15``) while the cron path keeps
+    using today's date.
+    """
+    if flag in sys.argv:
+        index = sys.argv.index(flag)
+        if index + 1 < len(sys.argv):
+            value = sys.argv[index + 1]
+            if not value.startswith("--"):
+                return value
+    return default
 
 
 def _ok() -> None:
@@ -115,15 +134,41 @@ def _run_compute() -> int:
 def _run_predict() -> int:
     from factor_pipeline.predict import predict_for_date
 
-    n = predict_for_date(_today_iso())
+    # The cron path predicts for today; ``--date`` lets an operator (or the
+    # admin backfill workflow) run inference for the latest *trading* day,
+    # which is what the parquet spine actually contains.
+    date = _arg_value("--date", _today_iso())
+    n = predict_for_date(date)
     print(f"predict_for_date: {n} rows")
     return n or 0
+
+
+def _run_backfill() -> int:
+    """Backfill the 9 parquet-derived factors plus their rolling z-score.
+
+    The rolling 60d z-score needs 60 observations per (code, factor)
+    series, so the trailing window must cover at least 60 trading days for
+    the z-score to become non-NULL. Without this the training matrix is
+    empty and ``retrain`` cannot produce a model.
+    """
+    from factor_pipeline.compute_factors import backfill_parquet_factors_with_zscore
+
+    end_date = _arg_value("--date", _today_iso())
+    window = int(_arg_value("--window", os.environ.get("FACTOR_BACKFILL_WINDOW_DAYS", "120")))
+    result = backfill_parquet_factors_with_zscore(end_date, window_days=window)
+    print(f"backfill: {result}")
+    return int(result["rows_written"])
 
 
 def _run_retrain() -> str:
     from factor_pipeline.train import retrain
 
-    version = retrain(_today_iso())
+    # ``--train-end`` / ``--train-start`` (YYYYMMDD or YYYY-MM-DD) let an
+    # operator retrain against a window that actually has factor coverage;
+    # the default is "today" with a 365-day look-back.
+    train_end = _arg_value("--train-end", _today_iso())
+    train_start = _arg_value("--train-start", "")
+    version = retrain(train_end, train_start or None)
     print(f"retrain: version={version!r}")
     # ``train.retrain`` returns an empty string when it cannot build a
     # training matrix (no factor x date coverage). That is a hard failure,
@@ -195,6 +240,7 @@ COMMANDS = {
     "ingest_announcements": _run_ingest_announcements,
     "ingest_monitor": _run_ingest_monitor_list,
     "compute": _run_compute,
+    "backfill": _run_backfill,
     "predict": _run_predict,
     "retrain": _run_retrain,
     "backtest": _run_backtest,
@@ -207,7 +253,7 @@ def main() -> int:
     if len(sys.argv) < 2:
         print(
             "Usage: python -m factor_pipeline "
-            "<ingest_daily|compute|predict|retrain|backtest|"
+            "<ingest_daily|compute|backfill|predict|retrain|backtest|"
             "refresh_universe|ingest_announcements|ingest_monitor|"
             "factor_analysis> [args]",
             file=sys.stderr,

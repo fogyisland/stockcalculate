@@ -51,6 +51,7 @@ export function PredictionsPage() {
   const [loading, setLoading] = useState(true);
   const [limit, setLimit] = useState<string>("50");
   const [error, setError] = useState<string | null>(null);
+  const [tradeDate, setTradeDate] = useState<string | null>(null);
   const requestSeqRef = useRef(0);
 
   const load = useCallback(async (lim: number) => {
@@ -58,9 +59,10 @@ export function PredictionsPage() {
     setLoading(true);
     setError(null);
     try {
-      // No `date` param — the API normalizes to Beijing "today". Per the brief
-      // this is acceptable for v1; a future date picker would hit the same
-      // route with `?date=YYYYMMDD`.
+      // No `date` param — the API serves the newest trade date that has
+      // predictions (the predict cron runs after the close, so "today" is
+      // often not populated yet). A date picker would hit the same route
+      // with `?date=YYYYMMDD`.
       const r = await fetch(`/api/predictions?limit=${lim}`, { cache: "no-store" });
       const d = (await r.json().catch(() => ({}))) as PredictResponse;
       if (seq !== requestSeqRef.current) return;
@@ -68,6 +70,7 @@ export function PredictionsPage() {
         throw new Error(apiErrorMessage(d.error, httpStatusFallback(r.status, "加载预测结果")));
       }
       setRows(Array.isArray(d.predictions) ? d.predictions : []);
+      setTradeDate(typeof d.date === "string" && d.date ? d.date : null);
     } catch (e) {
       if (seq !== requestSeqRef.current) return;
       console.error("load predictions failed:", e);
@@ -142,6 +145,7 @@ export function PredictionsPage() {
           预测结果
         </Typography.Title>
         <Space>
+          {tradeDate ? <Tag color="blue">交易日 {tradeDate}</Tag> : null}
           <Input
             type="number"
             value={limit}
@@ -197,7 +201,8 @@ export function PredictionsPage() {
               "加载失败，请重试"
             ) : (
               <span>
-                暂无预测数据。可点击「刷新」拉取最新结果，或前往
+                暂无预测数据。预测在每日收盘后由流水线生成；可点击「刷新」拉取最新结果，
+                或前往
                 <Link href="/admin/predictions/operations">触发操作</Link>
                 手动重跑训练。
               </span>

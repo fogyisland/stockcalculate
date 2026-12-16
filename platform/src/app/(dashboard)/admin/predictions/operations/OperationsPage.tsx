@@ -5,6 +5,7 @@ import {
   App,
   Button,
   Card,
+  Input,
   Popconfirm,
   Space,
   Tag,
@@ -56,12 +57,17 @@ const STATUS_COLOR: Record<string, string> = {
   pending: "default",
 };
 
+/** YYYYMMDD or YYYY-MM-DD — the two shapes the pipeline accepts. */
+const DATE_INPUT_RE = /^\d{4}-?\d{2}-?\d{2}$/;
+
 export function OperationsPage() {
   const { message } = App.useApp();
   const [busy, setBusy] = useState<Cmd | null>(null);
   const [lastJob, setLastJob] = useState<JobRow | null>(null);
   const [restoring, setRestoring] = useState(true);
   const [pollDenied, setPollDenied] = useState(false);
+  const [trainEnd, setTrainEnd] = useState("");
+  const [trainStart, setTrainStart] = useState("");
 
   const lastJobId = lastJob?.id ?? null;
   const lastJobStatus = lastJob?.status ?? null;
@@ -136,11 +142,15 @@ export function OperationsPage() {
   // POST /api/admin/predictions/{cmd} returns 201 {job: CollectionJob}
   // (NOT {output}). See task-8-report.md §T8 corrections and the route
   // comment in platform/src/app/api/admin/predictions/retrain/route.ts.
-  const trigger = async (cmd: Cmd) => {
+  const trigger = async (cmd: Cmd, extra?: Record<string, unknown>) => {
     if (busy !== null) return;
     setBusy(cmd);
     try {
-      const r = await fetch(`/api/admin/predictions/${cmd}`, { method: "POST" });
+      const r = await fetch(`/api/admin/predictions/${cmd}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(extra ?? {}),
+      });
       const d = (await r.json().catch(() => ({}))) as { job?: JobRow; error?: string };
       if (!r.ok) {
         message.error(`失败：${apiErrorMessage(d.error, httpStatusFallback(r.status))}`);
@@ -160,6 +170,23 @@ export function OperationsPage() {
     } finally {
       setBusy(null);
     }
+  };
+
+  const triggerRetrain = () => {
+    const payload: Record<string, unknown> = {};
+    const end = trainEnd.trim();
+    const start = trainStart.trim();
+    if (end && !DATE_INPUT_RE.test(end)) {
+      message.error("训练结束日格式不正确，应为 YYYYMMDD 或 YYYY-MM-DD");
+      return;
+    }
+    if (start && !DATE_INPUT_RE.test(start)) {
+      message.error("训练开始日格式不正确，应为 YYYYMMDD 或 YYYY-MM-DD");
+      return;
+    }
+    if (end) payload.trainEnd = end;
+    if (start) payload.trainStart = start;
+    void trigger("retrain", payload);
   };
 
   return (
@@ -185,7 +212,9 @@ export function OperationsPage() {
                 <Popconfirm
                   title={`确认${CMD_LABEL[cmd]}?`}
                   description="任务可能耗时数分钟。"
-                  onConfirm={() => void trigger(cmd)}
+                  onConfirm={() =>
+                    cmd === "retrain" ? triggerRetrain() : void trigger(cmd)
+                  }
                   okText="确认"
                   cancelText="取消"
                   disabled={busy !== null}
@@ -205,6 +234,35 @@ export function OperationsPage() {
               <Typography.Paragraph style={{ margin: 0 }} type="secondary">
                 {CMD_DESC[cmd]}
               </Typography.Paragraph>
+              {cmd === "retrain" ? (
+                <Space
+                  wrap
+                  size={8}
+                  style={{ marginTop: 12, marginBottom: 8 }}
+                  align="start"
+                >
+                  <Input
+                    size="small"
+                    style={{ width: 176 }}
+                    placeholder="训练结束日 如 20261215"
+                    value={trainEnd}
+                    onChange={(event) => setTrainEnd(event.target.value)}
+                    disabled={busy !== null}
+                  />
+                  <Input
+                    size="small"
+                    style={{ width: 176 }}
+                    placeholder="训练开始日 可留空"
+                    value={trainStart}
+                    onChange={(event) => setTrainStart(event.target.value)}
+                    disabled={busy !== null}
+                  />
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    留空默认「今天 + 回溯 365 天」；滚动 60 日 z-score 需要约 60
+                    个交易日的因子覆盖，窗口内无覆盖时重训会明确报错。
+                  </Typography.Text>
+                </Space>
+              ) : null}
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                 API: POST /api/admin/predictions/{cmd}
               </Typography.Text>

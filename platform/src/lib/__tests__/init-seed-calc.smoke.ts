@@ -9,6 +9,7 @@ import {
   parseBacktestCreatedAt,
   parseDbDateTime,
   parseStockNameMap,
+  parseVersionTimestamp,
   parseVersionTrainDate,
   resolveWeekStart,
 } from "../init-seed-calc";
@@ -61,6 +62,18 @@ console.log("\n=== code + date normalization ===");
     parseVersionTrainDate("v20260815160203") === "20260815",
   );
   check("parseVersionTrainDate rejects junk", parseVersionTrainDate("model") === null);
+  const versionTs = parseVersionTimestamp("v20261216211930");
+  check(
+    "parseVersionTimestamp parses the full training timestamp",
+    versionTs !== null &&
+      versionTs.getFullYear() === 2026 &&
+      versionTs.getMonth() === 11 &&
+      versionTs.getDate() === 16 &&
+      versionTs.getHours() === 21 &&
+      versionTs.getMinutes() === 19 &&
+      versionTs.getSeconds() === 30,
+  );
+  check("parseVersionTimestamp rejects junk", parseVersionTimestamp("v2026") === null);
   const createdAt = parseBacktestCreatedAt("bt_20260815162444_7e9563");
   check(
     "parseBacktestCreatedAt parses local timestamp",

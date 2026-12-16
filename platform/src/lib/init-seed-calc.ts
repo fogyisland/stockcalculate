@@ -199,6 +199,27 @@ export function parseVersionTrainDate(version: string): string | null {
   return match ? match[1] : null;
 }
 
+/**
+ * v20260815160203 -> 2026-08-15 16:02:03 (local time).
+ * The full timestamp is what lets us tell which model was the active one
+ * when a historical backtest run was produced.
+ */
+export function parseVersionTimestamp(version: string): Date | null {
+  const match = /^v(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(version.trim());
+  if (!match) return null;
+  const [, year, month, day, hour, minute, second] = match;
+  const date = new Date(
+    Number(year),
+    Number(month) - 1,
+    Number(day),
+    Number(hour),
+    Number(minute),
+    Number(second),
+  );
+  if (Number.isNaN(date.getTime())) return null;
+  return date;
+}
+
 /** bt_20260815162444_7e9563 -> local Date(2026-08-15 16:24:44). */
 export function parseBacktestCreatedAt(dirName: string): Date | null {
   const match = /^bt_(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})_/.exec(dirName);
