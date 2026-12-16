@@ -128,6 +128,12 @@ const MENU_GROUPS: MenuGroupDef[] = [
         perm: "report:config"
       },
       {
+        key: "/admin/init",
+        icon: <DatabaseOutlined />,
+        label: <Link href="/admin/init">数据初始化</Link>,
+        perm: "report:config"
+      },
+      {
         key: "submenu:predictions",
         icon: <ExperimentOutlined />,
         label: <Link href="/admin/predictions">预测管理</Link>,
@@ -176,6 +182,7 @@ const PAGE_TITLES: PageTitleDef[] = [
   { prefix: "/admin/reports", title: "报告调度" },
   { prefix: "/admin/realtime", title: "行情守护" },
   { prefix: "/admin/network", title: "网络代理" },
+  { prefix: "/admin/init", title: "数据初始化" },
   { prefix: "/admin/predictions", title: "预测管理" },
   { prefix: "/admin/factors", title: "因子分析" },
   { prefix: "/me", title: "个人资料" }
