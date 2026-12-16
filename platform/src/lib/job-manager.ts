@@ -289,6 +289,12 @@ export class JobManager {
       {
         ...process.env,
         PYTHONPATH: path.join(REPO_ROOT, "scripts"),
+        // Force UTF-8 for the child's stdout/stderr. On Windows Python
+        // defaults to the ANSI code page (cp936), so Chinese log lines and
+        // error messages are emitted as cp936 bytes and render as mojibake
+        // once Node decodes the stream as UTF-8.
+        PYTHONIOENCODING: "utf-8",
+        PYTHONUTF8: "1",
       },
       scopeKey,
     );
@@ -369,11 +375,21 @@ export class JobManager {
       } else {
         // Pull the last non-empty stderr/stdout line so the operator
         // sees WHY the script failed instead of just the exit code.
-        const tail = allLog
+        // stderr wins over stdout: Python block-buffers stdout when it
+        // is piped, so the stdout tail is flushed *after* the traceback
+        // and would otherwise mask the real cause.
+        const logLines = allLog
           .split(/\r?\n/)
-          .map(l => l.replace(/^\[err\]\s*/, "").trim())
-          .reverse()
-          .find(l => l.length > 0);
+          .map((l) => l.trim())
+          .filter((l) => l.length > 0);
+        const stderrLines = logLines
+          .filter((l) => l.startsWith("[err]"))
+          .map((l) => l.replace(/^\[err\]\s*/, ""));
+        const stdoutLines = logLines.filter((l) => !l.startsWith("[err]"));
+        const tail =
+          stderrLines.length > 0
+            ? stderrLines[stderrLines.length - 1]
+            : stdoutLines[stdoutLines.length - 1];
         errMsg = tail ? `exit ${code}: ${tail}` : `exit ${code}`;
         // Bound for VARCHAR(191) — see MAX_ERR_LEN comment above.
         errMsg = truncateErr(errMsg);
@@ -600,7 +616,7 @@ function buildCommand(
         endDate?: string;
         lookback?: number;
       };
-      const args: string[] = ["-m", "factor_pipeline", fp.pipelineCmd ?? ""];
+      const args: string[] = ["-u", "-m", "factor_pipeline", fp.pipelineCmd ?? ""];
       if (fp.pipelineCmd === "factor_analysis") {
         if (fp.endDate) args.push("--date", fp.endDate);
         if (typeof fp.lookback === "number") args.push("--lookback", String(fp.lookback));

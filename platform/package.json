@@ -11,7 +11,7 @@
     "prisma:seed": "tsx prisma/seed.ts",
     "tsc": "tsc --noEmit",
     "lint": "eslint . --cache",
-    "test": "tsx --test src/lib/meihua/__tests__/divine.smoke.ts src/lib/meihua/__tests__/industry-element.smoke.ts src/lib/__tests__/realtime-daemon.smoke.ts src/lib/__tests__/network-settings.smoke.ts src/lib/__tests__/tail-log.smoke.ts src/lib/__tests__/auth-cache.smoke.ts src/lib/__tests__/init-seed-calc.smoke.ts && python ../scripts/realtime_protocol_test.py && python ../scripts/net_proxy_test.py",
+    "test": "tsx --test src/lib/meihua/__tests__/divine.smoke.ts src/lib/meihua/__tests__/industry-element.smoke.ts src/lib/__tests__/realtime-daemon.smoke.ts src/lib/__tests__/network-settings.smoke.ts src/lib/__tests__/tail-log.smoke.ts src/lib/__tests__/auth-cache.smoke.ts src/lib/__tests__/init-seed-calc.smoke.ts src/lib/__tests__/datetime-format.smoke.ts && python ../scripts/realtime_protocol_test.py && python ../scripts/net_proxy_test.py",
     "validate": "npm run lint && npm run tsc && npm test",
     "prebuild": "npm run validate",
     "dev:all": "npm run dev"

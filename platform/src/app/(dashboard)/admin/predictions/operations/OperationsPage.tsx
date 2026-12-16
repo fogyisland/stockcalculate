@@ -12,6 +12,7 @@ import {
 } from "antd";
 import Link from "next/link";
 import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
+import { formatDateTime } from "@/lib/datetime-format";
 
 interface JobRow {
   id: number;
@@ -19,7 +20,8 @@ interface JobRow {
   status: string;
   trigger: string;
   params: { type?: string; pipelineCmd?: string } | null;
-  queuedAt: string;
+  /** Job enqueue (submit) time — CollectionJob.createdAt, ISO string. */
+  createdAt: string | null;
   startedAt: string | null;
   finishedAt: string | null;
   error: string | null;
@@ -228,11 +230,11 @@ export function OperationsPage() {
               )}
             </Space>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              于 {new Date(lastJob.queuedAt).toLocaleString("zh-CN")} 提交
+              于 {formatDateTime(lastJob.createdAt)} 提交
               {lastJob.startedAt &&
-                ` · 开始 ${new Date(lastJob.startedAt).toLocaleString("zh-CN")}`}
+                ` · 开始 ${formatDateTime(lastJob.startedAt)}`}
               {lastJob.finishedAt &&
-                ` · 结束 ${new Date(lastJob.finishedAt).toLocaleString("zh-CN")}`}
+                ` · 结束 ${formatDateTime(lastJob.finishedAt)}`}
             </Typography.Text>
             {lastJob.error && (
               <Alert type="error" showIcon message={lastJob.error} />

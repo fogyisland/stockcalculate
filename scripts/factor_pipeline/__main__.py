@@ -125,6 +125,16 @@ def _run_retrain() -> str:
 
     version = retrain(_today_iso())
     print(f"retrain: version={version!r}")
+    # ``train.retrain`` returns an empty string when it cannot build a
+    # training matrix (no factor x date coverage). That is a hard failure,
+    # not a successful no-op: without it the JobManager would mark the
+    # job "done" while no model artifact was registered, and the admin UI
+    # would show a green "已完成" for a run that produced nothing.
+    if not version:
+        raise RuntimeError(
+            "retrain 未产出模型：训练矩阵为空（因子覆盖不足），"
+            "请先运行 compute 流水线补齐 dailyfactor 后重试"
+        )
     return version
 
 

@@ -24,12 +24,17 @@ export async function runPythonAnalysis(
     {
       ...process.env,
       PYTHONPATH: PYTHONPATH_DIR,
+      // Force UTF-8 on the child's stdout/stderr — on Windows Python
+      // defaults to the ANSI code page (cp936) and Chinese output would
+      // arrive mojibaked once Node decodes the stream as UTF-8.
+      PYTHONIOENCODING: "utf-8",
+      PYTHONUTF8: "1",
     },
     "factors",
   );
 
   return new Promise<string>((resolve, reject) => {
-    const proc = spawn(resolvePythonBin(), ["-m", "factor_pipeline", ...args], {
+    const proc = spawn(resolvePythonBin(), ["-u", "-m", "factor_pipeline", ...args], {
       cwd: REPO_ROOT,
       env,
       windowsHide: true,
