@@ -1,9 +1,11 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { Alert, Button, Input, Select, Table, Tag } from "antd";
 import type { TableProps } from "antd";
 import { SearchOutlined } from "@ant-design/icons";
+import { apiErrorMessage } from "@/lib/ui-errors";
 
 interface Stock {
   code: string;
@@ -111,8 +113,12 @@ export function DataListPage() {
       try {
         const response = await fetch(`/api/stocks?${params.toString()}`, {
           signal: controller.signal,
+          cache: "no-store",
         });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        if (!response.ok) {
+          const payload = (await response.json().catch(() => ({}))) as { error?: string };
+          throw new Error(apiErrorMessage(payload.error, `HTTP ${response.status}`));
+        }
         const data = (await response.json()) as { items?: Stock[]; total?: number };
         if (controller.signal.aborted) return;
         setItems(Array.isArray(data.items) ? data.items : []);
@@ -121,7 +127,8 @@ export function DataListPage() {
       } catch (err) {
         if (controller.signal.aborted) return;
         console.error("load stocks failed:", err);
-        setError(err instanceof Error ? err.message : "未知错误");
+        setItems([]);
+        setError(err instanceof Error ? err.message : "加载股票列表失败");
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
@@ -146,7 +153,17 @@ export function DataListPage() {
       title: "代码",
       dataIndex: "code",
       width: 110,
-      render: (value: string) => <span className="code-cell">{value}</span>,
+      render: (value: string) => (
+        <Link
+          className="code-cell"
+          href={`/data/${encodeURIComponent(value)}${
+            ready && typeof window !== "undefined" ? window.location.search : ""
+          }`}
+          onClick={(event) => event.stopPropagation()}
+        >
+          {value}
+        </Link>
+      ),
     },
     {
       title: "名称",
@@ -292,7 +309,11 @@ export function DataListPage() {
           }}
           scroll={{ x: 900 }}
           locale={{
-            emptyText: hasFilter ? "没有找到匹配的股票" : "暂无股票数据",
+            emptyText: error
+              ? "加载失败，请重试"
+              : hasFilter
+                ? "没有找到匹配的股票"
+                : "暂无股票数据",
           }}
         />
       </section>

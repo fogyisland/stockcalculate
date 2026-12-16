@@ -35,11 +35,14 @@ function formatTime(timestamp: number): string {
 
 function RealtimeQuoteRowView({ code, nameFallback, quote, onRemove }: Props) {
   const hasQuote = quote !== undefined;
-  const change = quote ? quote.price - quote.prev_close : 0;
+  const hasValidPrev = quote !== undefined && quote.prev_close > 0;
+  const change = hasValidPrev && quote ? quote.price - quote.prev_close : null;
   const changePct =
-    quote && quote.prev_close > 0 ? (change / quote.prev_close) * 100 : 0;
-  const isUp = hasQuote && change > 0;
-  const isDown = hasQuote && change < 0;
+    change !== null && quote && quote.prev_close > 0
+      ? (change / quote.prev_close) * 100
+      : null;
+  const isUp = change !== null && change > 0;
+  const isDown = change !== null && change < 0;
   const toneClass = hasQuote ? (isUp ? "rt-up" : isDown ? "rt-down" : "rt-flat") : "";
   const name = (quote ? quote.name : undefined) ?? nameFallback ?? PLACEHOLDER;
   const timeStr = quote ? formatTime(quote.timestamp) : PLACEHOLDER;
@@ -54,10 +57,14 @@ function RealtimeQuoteRowView({ code, nameFallback, quote, onRemove }: Props) {
         {quote ? fmtNum(quote.price, 2) : PLACEHOLDER}
       </td>
       <td className={`rt-num ${toneClass}`}>
-        {quote ? `${isUp ? "+" : ""}${fmtNum(change, 3)}` : PLACEHOLDER}
+        {quote && change !== null
+          ? `${isUp ? "+" : ""}${fmtNum(change, 3)}`
+          : PLACEHOLDER}
       </td>
       <td className={`rt-num ${toneClass}`}>
-        {quote ? `${isUp ? "+" : ""}${fmtNum(changePct, 2)}%` : PLACEHOLDER}
+        {quote && changePct !== null
+          ? `${isUp ? "+" : ""}${fmtNum(changePct, 2)}%`
+          : PLACEHOLDER}
       </td>
       <td className="rt-num">{quote ? fmtVolume(quote.volume) : PLACEHOLDER}</td>
       <td className="rt-num">{quote ? fmtVolume(quote.amount) : PLACEHOLDER}</td>

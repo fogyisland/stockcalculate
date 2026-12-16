@@ -1,7 +1,8 @@
 "use client";
-import { useEffect, useState } from "react";
-import { Card, Col, Row, Space, Statistic, Table, Tag, Typography } from "antd";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Alert, Button, Card, Col, Row, Space, Statistic, Table, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
+import { apiErrorMessage } from "@/lib/ui-errors";
 
 interface ModelArtifactRow {
   version: string;
@@ -28,10 +29,11 @@ interface BacktestRunRow {
 }
 
 interface OverviewResponse {
-  models: ModelArtifactRow[];
-  modelsCount: number;
-  latestBacktest: BacktestRunRow[];
-  backtestCount: number;
+  models?: ModelArtifactRow[];
+  modelsCount?: number;
+  latestBacktest?: BacktestRunRow[];
+  backtestCount?: number;
+  error?: string;
 }
 
 function formatPct(n: number | null): string {
@@ -41,32 +43,47 @@ function formatPct(n: number | null): string {
 
 export function AdminPredictionsOverviewPage() {
   const [models, setModels] = useState<ModelArtifactRow[]>([]);
+  const [modelsCount, setModelsCount] = useState(0);
   const [latestBacktest, setLatestBacktest] = useState<BacktestRunRow[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [backtestCount, setBacktestCount] = useState(0);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const requestSeqRef = useRef(0);
 
-  useEffect(() => {
-    void (async () => {
-      setLoading(true);
-      try {
-        const r = await fetch("/api/admin/predictions");
-        if (!r.ok) {
-          const e = (await r.json().catch(() => ({}))) as { error?: string };
-          setError(e.error ?? `HTTP ${r.status}`);
-          return;
-        }
-        const d = (await r.json()) as OverviewResponse;
-        setModels(d.models ?? []);
-        setLatestBacktest(d.latestBacktest ?? []);
-      } catch (e) {
-        setError((e as Error).message);
-      } finally {
-        setLoading(false);
+  const load = useCallback(async () => {
+    const seq = ++requestSeqRef.current;
+    setLoading(true);
+    try {
+      const r = await fetch("/api/admin/predictions", { cache: "no-store" });
+      const d = (await r.json().catch(() => ({}))) as OverviewResponse;
+      if (seq !== requestSeqRef.current) return;
+      if (!r.ok) {
+        throw new Error(apiErrorMessage(d.error, `加载失败（HTTP ${r.status}）`));
       }
-    })();
+      const modelRows = Array.isArray(d.models) ? d.models : [];
+      const backtestRows = Array.isArray(d.latestBacktest) ? d.latestBacktest : [];
+      setModels(modelRows);
+      setModelsCount(typeof d.modelsCount === "number" ? d.modelsCount : modelRows.length);
+      setLatestBacktest(backtestRows);
+      setBacktestCount(typeof d.backtestCount === "number" ? d.backtestCount : backtestRows.length);
+      setError(null);
+    } catch (e) {
+      if (seq !== requestSeqRef.current) return;
+      console.error("load predictions overview failed:", e);
+      setError(e instanceof Error ? e.message : "加载预测概览失败");
+    } finally {
+      if (seq === requestSeqRef.current) setLoading(false);
+    }
   }, []);
 
-  const activeModel = models.find((m) => m.isActive === 1) ?? models[0];
+  useEffect(() => {
+    void load();
+    return () => {
+      requestSeqRef.current += 1;
+    };
+  }, [load]);
+
+  const activeModel = models.find((m) => m.isActive === 1);
 
   const modelColumns: ColumnsType<ModelArtifactRow> = [
     {
@@ -134,36 +151,42 @@ export function AdminPredictionsOverviewPage() {
         预测管理 — 概览
       </Typography.Title>
 
-      {error && <Typography.Text type="danger">加载失败: {error}</Typography.Text>}
+      {error ? (
+        <Alert
+          type="error"
+          showIcon
+          message="预测概览加载失败"
+          description={error}
+          action={
+            <Button size="small" loading={loading} onClick={() => void load()}>
+              重试
+            </Button>
+          }
+        />
+      ) : null}
 
-      <Row gutter={16}>
-        <Col span={6}>
+      <Row gutter={[16, 16]}>
+        <Col xs={12} md={6}>
           <Card>
-            <Statistic
-              title="模型版本"
-              value={models.length}
-              suffix="个"
-            />
+            <Statistic title="模型版本" value={modelsCount} suffix="个" loading={loading && models.length === 0} />
           </Card>
         </Col>
-        <Col span={6}>
+        <Col xs={12} md={6}>
           <Card>
-            <Statistic
-              title="在用模型"
-              value={activeModel?.version ?? "—"}
-            />
+            <Statistic title="在用模型" value={activeModel?.version ?? "—"} />
           </Card>
         </Col>
-        <Col span={6}>
+        <Col xs={12} md={6}>
           <Card>
             <Statistic
               title="回测运行"
-              value={latestBacktest.length}
+              value={backtestCount}
               suffix="次"
+              loading={loading && latestBacktest.length === 0}
             />
           </Card>
         </Col>
-        <Col span={6}>
+        <Col xs={12} md={6}>
           <Card>
             <Statistic
               title="在用模型准确率"
@@ -181,6 +204,8 @@ export function AdminPredictionsOverviewPage() {
           loading={loading}
           pagination={false}
           size="small"
+          scroll={{ x: 700 }}
+          locale={{ emptyText: error ? "加载失败，请重试" : "暂无模型产物" }}
         />
       </Card>
 
@@ -192,6 +217,8 @@ export function AdminPredictionsOverviewPage() {
           loading={loading}
           pagination={false}
           size="small"
+          scroll={{ x: 900 }}
+          locale={{ emptyText: error ? "加载失败，请重试" : "暂无回测记录" }}
         />
       </Card>
     </Space>

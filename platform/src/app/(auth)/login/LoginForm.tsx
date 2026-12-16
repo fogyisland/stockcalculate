@@ -21,8 +21,10 @@ export function LoginForm() {
   const [form] = Form.useForm<LoginValues>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const showDemoAccount = process.env.NODE_ENV !== "production";
 
   async function onFinish(values: LoginValues) {
+    if (loading) return;
     setError(null);
     setLoading(true);
     try {
@@ -104,6 +106,9 @@ export function LoginForm() {
             layout="vertical"
             className="login-form"
             onFinish={onFinish}
+            onValuesChange={() => {
+              if (error) setError(null);
+            }}
             autoComplete="off"
             requiredMark={false}
           >
@@ -146,16 +151,18 @@ export function LoginForm() {
             </Form.Item>
           </Form>
 
-          <div className="login-demo">
-            <span>
-              初始账号
-              <code>admin</code>
-              <code>admin</code>
-            </span>
-            <Button type="link" size="small" onClick={fillDemoAccount}>
-              填入
-            </Button>
-          </div>
+          {showDemoAccount ? (
+            <div className="login-demo">
+              <span>
+                初始账号
+                <code>admin</code>
+                <code>admin</code>
+              </span>
+              <Button type="link" size="small" onClick={fillDemoAccount}>
+                填入
+              </Button>
+            </div>
+          ) : null}
         </div>
       </section>
     </main>

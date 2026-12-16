@@ -125,6 +125,7 @@ export function JobsPage() {
   const [progressMap, setProgressMap] = useState<Record<number, ProgressInfo>>({});
   const [pollIntervalMs, setPollIntervalMs] = useState(3000);
   const pollIntervalRef = useRef(3000);
+  const [loading, setLoading] = useState(true);
   const [logModalJobId, setLogModalJobId] = useState<number | null>(null);
   const [triggerTask, setTriggerTask] = useState<string>("daily");
   const [scheduleForm] = Form.useForm();
@@ -135,6 +136,16 @@ export function JobsPage() {
   const [taskFilter, setTaskFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [historyPage, setHistoryPage] = useState(1);
+  const [cancellingId, setCancellingId] = useState<number | null>(null);
+
+  // Deep link from trigger forms: /jobs?jobId=123 opens that job's log modal.
+  useEffect(() => {
+    const raw = new URLSearchParams(window.location.search).get("jobId");
+    const parsed = raw ? Number(raw) : NaN;
+    if (Number.isInteger(parsed) && parsed > 0) {
+      setLogModalJobId(parsed);
+    }
+  }, []);
 
   const refresh = useCallback(async (manual = false) => {
     if (manual) setRefreshing(true);
@@ -155,6 +166,7 @@ export function JobsPage() {
       console.error("refresh jobs failed:", err);
       setLoadError(err instanceof Error ? `刷新任务列表失败：${err.message}` : "刷新任务列表失败");
     } finally {
+      setLoading(false);
       if (manual) setRefreshing(false);
     }
   }, []);
@@ -239,17 +251,21 @@ export function JobsPage() {
   };
 
   const onCancelSchedule = async (id: number) => {
+    if (cancellingId !== null) return;
+    setCancellingId(id);
     try {
       const response = await fetch(`/api/jobs/schedule/${id}`, { method: "DELETE" });
       if (!response.ok) {
         const payload = await readJson<{ error?: string }>(response);
         throw new Error(payload.error ?? `HTTP ${response.status}`);
       }
-      message.success("已删除定时任务");
+      message.success("已取消定时任务");
       await refresh();
     } catch (err) {
       console.error("delete schedule failed:", err);
       message.error(err instanceof Error ? `删除失败：${err.message}` : "删除失败");
+    } finally {
+      setCancellingId(null);
     }
   };
 
@@ -341,7 +357,9 @@ export function JobsPage() {
       render: (value: string | null) =>
         value ? (
           <Tooltip title={value}>
-            <span className="job-error">{value}</span>
+            <span className="job-error" tabIndex={0}>
+              {value}
+            </span>
           </Tooltip>
         ) : (
           <span className="muted">—</span>
@@ -398,14 +416,15 @@ export function JobsPage() {
       width: 90,
       render: (_value: unknown, row: JobRecord) => (
         <Popconfirm
-          title="删除该定时任务？"
-          description="删除后将不再按计划自动执行。"
-          okText="删除"
-          cancelText="取消"
-          okButtonProps={{ danger: true }}
+          title="取消该定时任务？"
+          description="取消后将不再按计划自动执行。"
+          okText="取消任务"
+          cancelText="保留"
+          okButtonProps={{ danger: true, loading: cancellingId === row.id }}
           onConfirm={() => void onCancelSchedule(row.id)}
+          disabled={cancellingId !== null}
         >
-          <Button size="small" danger>
+          <Button size="small" danger loading={cancellingId === row.id}>
             删除
           </Button>
         </Popconfirm>
@@ -414,11 +433,17 @@ export function JobsPage() {
   ];
 
   const scheduledJobs = useMemo(
-    () => jobs.filter((job) => job.trigger === "scheduled"),
+    () =>
+      jobs.filter(
+        (job) => job.trigger === "scheduled" && job.status === "pending"
+      ),
     [jobs]
   );
   const historyJobs = useMemo(
-    () => jobs.filter((job) => job.trigger === "manual"),
+    () =>
+      jobs.filter(
+        (job) => job.trigger === "manual" || job.status !== "pending"
+      ),
     [jobs]
   );
   const filteredHistory = useMemo(
@@ -432,6 +457,11 @@ export function JobsPage() {
   );
 
   const hasHistoryFilter = taskFilter !== "all" || statusFilter !== "all";
+
+  useEffect(() => {
+    const maxPage = Math.max(1, Math.ceil(filteredHistory.length / HISTORY_PAGE_SIZE));
+    if (historyPage > maxPage) setHistoryPage(maxPage);
+  }, [filteredHistory.length, historyPage]);
 
   return (
     <div className="page-stack">
@@ -512,13 +542,13 @@ export function JobsPage() {
             name="taskName"
             rules={[{ required: true, message: "请选择任务" }]}
           >
-            <Select placeholder="选择任务" options={TASK_OPTIONS} style={{ width: 170 }} />
+            <Select placeholder="选择任务" options={TASK_OPTIONS} style={{ width: 170 }} aria-label="定时任务类型" />
           </Form.Item>
           <Form.Item
             name="cron"
             rules={[{ required: true, message: "请输入 Cron 表达式" }]}
           >
-            <Input placeholder="0 2 * * *" style={{ width: 190 }} />
+            <Input placeholder="0 2 * * *" style={{ width: 190 }} aria-label="Cron 表达式" />
           </Form.Item>
           <Form.Item>
             <Button type="primary" htmlType="submit" loading={scheduling}>
@@ -536,8 +566,9 @@ export function JobsPage() {
           columns={scheduledColumns}
           pagination={false}
           size="small"
+          loading={loading}
           scroll={{ x: 640 }}
-          locale={{ emptyText: "暂无定时任务" }}
+          locale={{ emptyText: loadError ? "加载失败，请重试" : "暂无定时任务" }}
         />
       </section>
 
@@ -573,6 +604,7 @@ export function JobsPage() {
         <Table<JobRecord>
           rowKey="id"
           dataSource={filteredHistory}
+          loading={loading}
           columns={historyColumns}
           pagination={{
             current: historyPage,
@@ -585,7 +617,11 @@ export function JobsPage() {
           size="small"
           scroll={{ x: 1080 }}
           locale={{
-            emptyText: hasHistoryFilter ? "没有符合筛选条件的任务" : "暂无手动采集任务",
+            emptyText: loadError
+              ? "加载失败，请重试"
+              : hasHistoryFilter
+                ? "没有符合筛选条件的任务"
+                : "暂无采集任务",
           }}
         />
       </section>

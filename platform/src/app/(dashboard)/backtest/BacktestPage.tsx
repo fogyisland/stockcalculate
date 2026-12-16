@@ -1,17 +1,22 @@
 "use client";
-import { useEffect, useState, useCallback } from "react";
-import { useRouter } from "next/navigation";
-import { Card, Space, Table, Typography, Button, message } from "antd";
+import { useEffect, useState, useCallback, useRef } from "react";
+import Link from "next/link";
+import { Alert, Button, Card, Space, Table, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import BacktestTriggerForm from "@/components/(dashboard)/BacktestTriggerForm";
 import type { BacktestRunRow, BacktestListResponse } from "@/lib/backtest-types";
+import { apiErrorMessage } from "@/lib/ui-errors";
+
+const PAGE_SIZE = 20;
 
 function formatPct(n: number | null): string {
   return n === null ? "—" : `${(n * 100).toFixed(2)}%`;
 }
 
-function formatDate(iso: string): string {
-  return iso.slice(0, 16).replace("T", " ");
+function formatLocalDateTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString("zh-CN", { hour12: false });
 }
 
 function truncateRunId(id: string): string {
@@ -19,46 +24,56 @@ function truncateRunId(id: string): string {
 }
 
 export function BacktestPage() {
-  const router = useRouter();
   const [runs, setRuns] = useState<BacktestRunRow[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const requestSeqRef = useRef(0);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (targetPage: number) => {
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     setError(null);
     try {
-      const r = await fetch("/api/backtest?limit=20&page=1");
+      const r = await fetch(`/api/backtest?limit=${PAGE_SIZE}&page=${targetPage}`, {
+        cache: "no-store",
+      });
+      const d = (await r.json().catch(() => ({}))) as Partial<BacktestListResponse> & {
+        error?: string;
+      };
+      if (seq !== requestSeqRef.current) return;
       if (!r.ok) {
-        const e = (await r.json().catch(() => ({}))) as { error?: string };
-        const msg = e.error ?? `HTTP ${r.status}`;
-        setError(msg);
-        message.error(`加载失败: ${msg}`);
-        return;
+        throw new Error(apiErrorMessage(d.error, `加载失败（HTTP ${r.status}）`));
       }
-      const d = (await r.json()) as BacktestListResponse;
-      setRuns(d.runs ?? []);
-      setTotal(d.total ?? 0);
+      setRuns(Array.isArray(d.runs) ? d.runs : []);
+      setTotal(typeof d.total === "number" ? d.total : 0);
     } catch (e) {
-      const msg = (e as Error).message;
-      setError(msg);
-      message.error(`加载失败: ${msg}`);
+      if (seq !== requestSeqRef.current) return;
+      console.error("load backtest runs failed:", e);
+      setError(e instanceof Error ? e.message : "加载回测记录失败");
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void load(page);
+    return () => {
+      requestSeqRef.current += 1;
+    };
+  }, [load, page]);
 
   const columns: ColumnsType<BacktestRunRow> = [
     {
       title: "Run ID",
       dataIndex: "runId",
       width: 220,
-      render: (id: string) => truncateRunId(id),
+      render: (id: string) => (
+        <Link href={`/backtest/${encodeURIComponent(id)}`} title={id}>
+          {truncateRunId(id)}
+        </Link>
+      ),
     },
     {
       title: "策略",
@@ -86,8 +101,8 @@ export function BacktestPage() {
     {
       title: "创建时间",
       dataIndex: "createdAt",
-      width: 150,
-      render: (s: string) => formatDate(s),
+      width: 170,
+      render: (s: string) => formatLocalDateTime(s),
     },
   ];
 
@@ -105,26 +120,41 @@ export function BacktestPage() {
         size="small"
         title={`历史回测 (${total})`}
         extra={
-          <Button size="small" onClick={load} loading={loading}>
+          <Button size="small" onClick={() => void load(page)} loading={loading}>
             刷新
           </Button>
         }
       >
-        {error && (
-          <Typography.Text type="danger">加载失败: {error}</Typography.Text>
-        )}
+        {error ? (
+          <Alert
+            type="error"
+            showIcon
+            message="回测列表加载失败"
+            description={error}
+            style={{ marginBottom: 12 }}
+            action={
+              <Button size="small" loading={loading} onClick={() => void load(page)}>
+                重试
+              </Button>
+            }
+          />
+        ) : null}
         <Table
           rowKey="runId"
           dataSource={runs}
           columns={columns}
           loading={loading}
-          pagination={false}
+          pagination={{
+            current: page,
+            pageSize: PAGE_SIZE,
+            total,
+            showSizeChanger: false,
+            showTotal: (count) => `共 ${count} 条`,
+            onChange: (nextPage) => setPage(nextPage),
+          }}
           size="small"
-          locale={{ emptyText: "还没有回测记录" }}
-          onRow={(row) => ({
-            onClick: () => router.push(`/backtest/${row.runId}`),
-            style: { cursor: "pointer" },
-          })}
+          scroll={{ x: 840 }}
+          locale={{ emptyText: error ? "加载失败，请重试" : "还没有回测记录" }}
         />
       </Card>
     </Space>

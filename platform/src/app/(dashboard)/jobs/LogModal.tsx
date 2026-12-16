@@ -24,9 +24,9 @@ export function LogModal({ jobId, open, onClose }: Props) {
   const offsetRef = useRef(0);
   const requestSeqRef = useRef(0);
 
-  const fetchLogs = useCallback(async (id: number, nextOffset: number) => {
+  const fetchLogs = useCallback(async (id: number, nextOffset: number, silent = false) => {
     const seq = ++requestSeqRef.current;
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const response = await fetch(`/api/jobs/${id}/logs?offset=${nextOffset}&limit=${LIMIT}`);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -46,7 +46,7 @@ export function LogModal({ jobId, open, onClose }: Props) {
       console.error("load job logs failed:", err);
       setError(err instanceof Error ? `日志加载失败：${err.message}` : "日志加载失败");
     } finally {
-      if (requestSeqRef.current === seq) setLoading(false);
+      if (!silent && requestSeqRef.current === seq) setLoading(false);
     }
   }, []);
 
@@ -61,7 +61,7 @@ export function LogModal({ jobId, open, onClose }: Props) {
     void fetchLogs(jobId, 0);
     const timer = setInterval(() => {
       if (document.visibilityState === "visible") {
-        void fetchLogs(jobId, offsetRef.current);
+        void fetchLogs(jobId, offsetRef.current, true);
       }
     }, 5000);
     return () => clearInterval(timer);

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Alert,
+  App,
   Button,
   Card,
   Col,
@@ -16,10 +17,10 @@ import {
   Table,
   Tag,
   Typography,
-  message,
 } from "antd";
 import type { TableProps } from "antd";
 import { HexagramSvg } from "@/components/HexagramSvg";
+import { apiErrorMessage } from "@/lib/ui-errors";
 
 /* Types — mirror the POST /api/screener/meihua response shape. */
 
@@ -100,12 +101,14 @@ const ELEMENT_COLOR: Record<Element, string> = {
 const DEBOUNCE_MS = 800;
 
 export function MeiHuaPage() {
+  const { message } = App.useApp();
   const [text, setText] = useState("");
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<MeiHuaResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const debounceRef = useRef<number | null>(null);
   const reqIdRef = useRef(0);
+  const composingRef = useRef(false);
 
   // Cancel any pending debounce on unmount so we don't fire after the page is gone.
   useEffect(() => {
@@ -134,7 +137,8 @@ export function MeiHuaPage() {
       if (id !== reqIdRef.current) return;
       if (!r.ok) {
         const body: ApiError | undefined = await r.json().catch(() => undefined);
-        const msg = body?.error ?? `请求失败 (${r.status})`;
+        const msg = apiErrorMessage(body?.error, `请求失败（HTTP ${r.status}）`);
+        setResult(null);
         setError(msg);
         message.error(msg);
         return;
@@ -145,6 +149,7 @@ export function MeiHuaPage() {
     } catch (e) {
       if (id !== reqIdRef.current) return;
       const msg = e instanceof Error ? e.message : "请求失败";
+      setResult(null);
       setError(msg);
       message.error(msg);
     } finally {
@@ -152,14 +157,30 @@ export function MeiHuaPage() {
     }
   };
 
-  const onTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    const value = e.target.value;
-    setText(value);
+  const scheduleFetch = (value: string) => {
     if (debounceRef.current !== null) window.clearTimeout(debounceRef.current);
     debounceRef.current = window.setTimeout(() => {
       debounceRef.current = null;
-      void fetchResult(value);
+      if (!composingRef.current) void fetchResult(value);
     }, DEBOUNCE_MS);
+  };
+
+  const onTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const value = e.target.value;
+    setText(value);
+    if (value.trim() === "") {
+      if (debounceRef.current !== null) {
+        window.clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+      }
+      reqIdRef.current += 1;
+      setResult(null);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+    if (composingRef.current) return;
+    scheduleFetch(value);
   };
 
   const onManualDivine = () => {
@@ -232,8 +253,17 @@ export function MeiHuaPage() {
           placeholder="在此输入占问文本（梅花易数字占法）。输入停止 800ms 后自动起卦；亦可点击「起卦」按钮立即起卦。"
           value={text}
           onChange={onTextChange}
+          onCompositionStart={() => {
+            composingRef.current = true;
+          }}
+          onCompositionEnd={(e) => {
+            composingRef.current = false;
+            const value = e.currentTarget.value;
+            if (value.trim() !== "") scheduleFetch(value);
+          }}
           maxLength={500}
           showCount
+          aria-label="占问文本"
         />
         <div style={{ marginTop: 12 }}>
           <Button type="primary" onClick={onManualDivine} loading={loading} disabled={text.trim() === ""}>
@@ -245,7 +275,18 @@ export function MeiHuaPage() {
         </div>
       </Card>
 
-      {error ? <Alert type="error" message={error} showIcon /> : null}
+      {error ? (
+        <Alert
+          type="error"
+          message={error}
+          showIcon
+          action={
+            <Button size="small" onClick={onManualDivine} disabled={text.trim() === ""}>
+              重试
+            </Button>
+          }
+        />
+      ) : null}
 
       {loading && !result ? (
         <Card size="small">
@@ -338,6 +379,7 @@ export function MeiHuaPage() {
                   rowExpandable: (record) => record.stocks.length > 0,
                 }}
                 pagination={{ pageSize: 10, showSizeChanger: false }}
+                scroll={{ x: 520 }}
               />
             )}
           </Card>

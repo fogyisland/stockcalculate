@@ -195,7 +195,7 @@ function resolveSelectedKey(pathname: string): string {
   const matched = collectLeafKeys(MENU_GROUPS)
     .filter((key) => matchesPath(pathname, key))
     .sort((left, right) => right.length - left.length);
-  return matched[0] ?? "/dashboard";
+  return matched[0] ?? "";
 }
 
 function resolveOpenKeys(pathname: string): string[] {
@@ -279,7 +279,12 @@ export function DashboardShell({ username, displayName, permissions, children }:
       if (event.key === "Escape") setCollapsed(true);
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = previousOverflow;
+    };
   }, [isMobile, collapsed]);
 
   const menuItems = useMemo(() => buildMenuItems(MENU_GROUPS, permissions), [permissions]);
@@ -288,6 +293,9 @@ export function DashboardShell({ username, displayName, permissions, children }:
 
   return (
     <Layout className="app-shell">
+      <a href="#app-main" className="skip-link">
+        跳到主要内容
+      </a>
       {isMobile && !collapsed ? (
         <div
           className="app-sider-backdrop"
@@ -296,6 +304,8 @@ export function DashboardShell({ username, displayName, permissions, children }:
         />
       ) : null}
       <Layout.Sider
+        id="app-nav-sider"
+        aria-label="主导航"
         className="app-sider"
         width={232}
         collapsedWidth={0}
@@ -308,7 +318,14 @@ export function DashboardShell({ username, displayName, permissions, children }:
           setCollapsed(broken);
         }}
       >
-        <Link href="/dashboard" className="app-brand" style={{ textDecoration: "none" }}>
+        <Link
+          href="/dashboard"
+          className="app-brand"
+          style={{ textDecoration: "none" }}
+          onClick={() => {
+            if (isMobile) setCollapsed(true);
+          }}
+        >
           <BrandMark size={32} />
           <span className="app-brand-text">
             <strong>A 股数据平台</strong>
@@ -320,8 +337,11 @@ export function DashboardShell({ username, displayName, permissions, children }:
           mode="inline"
           items={menuItems}
           selectedKeys={selectedKeys}
-          openKeys={collapsed ? undefined : openKeys}
+          openKeys={openKeys}
           onOpenChange={(keys) => setOpenKeys(keys)}
+          onClick={() => {
+            if (isMobile) setCollapsed(true);
+          }}
         />
       </Layout.Sider>
       <Layout>
@@ -332,6 +352,8 @@ export function DashboardShell({ username, displayName, permissions, children }:
                 type="text"
                 className="app-sider-toggle"
                 aria-label={collapsed ? "展开导航" : "收起导航"}
+                aria-expanded={!collapsed}
+                aria-controls="app-nav-sider"
                 icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
                 onClick={() => setCollapsed((value) => !value)}
               />
@@ -340,7 +362,7 @@ export function DashboardShell({ username, displayName, permissions, children }:
           </div>
           <UserMenu username={username} displayName={displayName} />
         </Layout.Header>
-        <Layout.Content className="app-content">
+        <Layout.Content id="app-main" className="app-content" tabIndex={-1}>
           <div className="app-content-inner">{children}</div>
         </Layout.Content>
       </Layout>

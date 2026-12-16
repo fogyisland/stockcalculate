@@ -1,64 +1,90 @@
 "use client";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import {
-  Card, Col, Descriptions, Form, Input, Row, Space, Typography, message
-} from "antd";
+import { App, Button, Card, Col, Descriptions, Form, Input, Row, Space, Tag, Typography } from "antd";
 import type { AuthUser } from "@/types/auth";
+import { apiErrorMessage } from "@/lib/ui-errors";
 
 interface Props { user: AuthUser }
 
+interface ProfileValues {
+  displayName?: string;
+  email?: string;
+}
+
+interface PasswordValues {
+  currentPassword: string;
+  newPassword: string;
+  confirm: string;
+}
+
 export function MePage({ user }: Props) {
   const router = useRouter();
-  const [profileForm] = Form.useForm<{ displayName?: string; email?: string }>();
-  const [pwForm] = Form.useForm<{ currentPassword: string; newPassword: string; confirm: string }>();
+  const { message } = App.useApp();
+  const [profileForm] = Form.useForm<ProfileValues>();
+  const [pwForm] = Form.useForm<PasswordValues>();
   const [savingProfile, setSavingProfile] = useState(false);
   const [savingPw, setSavingPw] = useState(false);
 
-  async function saveProfile() {
-    const v = await profileForm.validateFields().catch(() => null);
-    if (!v) return;
+  async function saveProfile(values: ProfileValues) {
+    if (savingProfile) return;
     setSavingProfile(true);
     try {
+      const displayName = values.displayName?.trim() ? values.displayName.trim() : null;
+      const email = values.email?.trim() ? values.email.trim() : null;
       const r = await fetch("/api/auth/me", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ displayName: v.displayName ?? null, email: v.email ?? null })
+        body: JSON.stringify({ displayName, email })
       });
+      const payload = (await r.json().catch(() => ({}))) as {
+        error?: string;
+        user?: { displayName: string | null; email: string | null };
+      };
       if (!r.ok) {
-        const e = (await r.json().catch(() => ({}))) as { error?: string };
-        message.error(e.error ?? "保存失败");
+        message.error(apiErrorMessage(payload.error, "保存失败"));
         return;
+      }
+      if (payload.user) {
+        profileForm.setFieldsValue({
+          displayName: payload.user.displayName ?? "",
+          email: payload.user.email ?? ""
+        });
       }
       message.success("资料已保存");
       router.refresh();
+    } catch (err) {
+      console.error("save profile failed:", err);
+      message.error("保存失败，请检查网络后重试");
     } finally {
       setSavingProfile(false);
     }
   }
 
-  async function changePassword() {
-    const v = await pwForm.validateFields().catch(() => null);
-    if (!v) return;
-    if (v.newPassword !== v.confirm) {
-      message.error("新密码两次输入不一致");
-      return;
-    }
+  async function changePassword(values: PasswordValues) {
+    if (savingPw) return;
     setSavingPw(true);
     try {
       const r = await fetch("/api/auth/me/password", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ currentPassword: v.currentPassword, newPassword: v.newPassword })
+        body: JSON.stringify({
+          currentPassword: values.currentPassword,
+          newPassword: values.newPassword
+        })
       });
+      const payload = (await r.json().catch(() => ({}))) as { error?: string };
       if (!r.ok) {
-        const e = (await r.json().catch(() => ({}))) as { error?: string };
-        message.error(e.error ?? "修改失败");
+        message.error(apiErrorMessage(payload.error, "修改失败"));
         return;
       }
-      message.success("密码已修改，请重新登录");
       pwForm.resetFields();
-      setTimeout(() => router.push("/login"), 1500);
+      message.success("密码已修改，请重新登录");
+      router.replace("/login");
+      router.refresh();
+    } catch (err) {
+      console.error("change password failed:", err);
+      message.error("修改失败，请检查网络后重试");
     } finally {
       setSavingPw(false);
     }
@@ -71,12 +97,12 @@ export function MePage({ user }: Props) {
       <Card size="small" title="账户信息">
         <Descriptions column={1} size="small">
           <Descriptions.Item label="用户名">{user.username}</Descriptions.Item>
-          <Descriptions.Item label="displayName">{user.displayName ?? "—"}</Descriptions.Item>
-          <Descriptions.Item label="email">{user.email ?? "—"}</Descriptions.Item>
+          <Descriptions.Item label="显示名称">{user.displayName || "—"}</Descriptions.Item>
+          <Descriptions.Item label="邮箱">{user.email || "—"}</Descriptions.Item>
           <Descriptions.Item label="角色">
             <Space size={4}>
               {user.roles.map(r => (
-                <span key={r} style={{ background: "#e6f4ff", color: "#1677ff", padding: "2px 8px", borderRadius: 4 }}>{r}</span>
+                <Tag key={r} color="blue">{r}</Tag>
               ))}
             </Space>
           </Descriptions.Item>
@@ -86,53 +112,61 @@ export function MePage({ user }: Props) {
         </Descriptions>
       </Card>
 
-      <Row gutter={16}>
+      <Row gutter={[16, 16]}>
         <Col xs={24} md={12}>
           <Card size="small" title="基本资料">
             <Form
               form={profileForm}
               layout="vertical"
-              initialValues={{ displayName: user.displayName ?? "", email: "" }}
+              initialValues={{
+                displayName: user.displayName ?? "",
+                email: user.email ?? ""
+              }}
+              onFinish={(values) => void saveProfile(values)}
             >
-              <Form.Item name="displayName" label="displayName">
-                <Input placeholder="可选" />
+              <Form.Item name="displayName" label="显示名称">
+                <Input placeholder="可选" maxLength={64} />
               </Form.Item>
               <Form.Item
                 name="email"
-                label="email"
+                label="邮箱"
                 rules={[{
-                  validator: (_, v) =>
-                    !v || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)
+                  validator: (_, value: string | undefined) =>
+                    !value || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value)
                       ? Promise.resolve()
-                      : Promise.reject(new Error("邮箱格式不合法"))
+                      : Promise.reject(new Error("邮箱格式不正确"))
                 }]}
               >
-                <Input placeholder="可选" />
+                <Input placeholder="可选" maxLength={120} />
               </Form.Item>
-              <Form.Item>
-                <button onClick={saveProfile} disabled={savingProfile} style={{ padding: "4px 16px", cursor: "pointer" }}>
-                  {savingProfile ? "保存中..." : "保存"}
-                </button>
+              <Form.Item style={{ marginBottom: 0 }}>
+                <Button type="primary" htmlType="submit" loading={savingProfile}>
+                  保存
+                </Button>
               </Form.Item>
             </Form>
           </Card>
         </Col>
         <Col xs={24} md={12}>
           <Card size="small" title="修改密码">
-            <Form form={pwForm} layout="vertical">
+            <Form
+              form={pwForm}
+              layout="vertical"
+              onFinish={(values) => void changePassword(values)}
+            >
               <Form.Item
                 name="currentPassword"
                 label="当前密码"
                 rules={[{ required: true, message: "请输入当前密码" }]}
               >
-                <Input.Password />
+                <Input.Password autoComplete="current-password" />
               </Form.Item>
               <Form.Item
                 name="newPassword"
                 label="新密码"
                 rules={[{ required: true, min: 6, message: "至少 6 位" }]}
               >
-                <Input.Password />
+                <Input.Password autoComplete="new-password" />
               </Form.Item>
               <Form.Item
                 name="confirm"
@@ -141,8 +175,8 @@ export function MePage({ user }: Props) {
                 rules={[
                   { required: true, message: "请再次输入新密码" },
                   ({ getFieldValue }) => ({
-                    validator(_, v) {
-                      if (!v || getFieldValue("newPassword") === v) {
+                    validator(_, value: string | undefined) {
+                      if (!value || getFieldValue("newPassword") === value) {
                         return Promise.resolve();
                       }
                       return Promise.reject(new Error("两次输入不一致"));
@@ -150,12 +184,12 @@ export function MePage({ user }: Props) {
                   })
                 ]}
               >
-                <Input.Password />
+                <Input.Password autoComplete="new-password" />
               </Form.Item>
-              <Form.Item>
-                <button onClick={changePassword} disabled={savingPw} style={{ padding: "4px 16px", cursor: "pointer" }}>
-                  {savingPw ? "修改中..." : "修改密码"}
-                </button>
+              <Form.Item style={{ marginBottom: 0 }}>
+                <Button type="primary" htmlType="submit" loading={savingPw}>
+                  修改密码
+                </Button>
               </Form.Item>
             </Form>
           </Card>

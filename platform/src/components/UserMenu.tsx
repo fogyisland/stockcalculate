@@ -22,6 +22,7 @@ export function UserMenu({ username, displayName }: Props) {
   const router = useRouter();
   const { message } = App.useApp();
   const [loggingOut, setLoggingOut] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const name = displayName || username;
 
   async function onLogout() {
@@ -44,7 +45,8 @@ export function UserMenu({ username, displayName }: Props) {
     {
       key: "profile",
       icon: <IdcardOutlined />,
-      label: <Link href="/me">个人资料</Link>
+      label: <Link href="/me">个人资料</Link>,
+      onClick: () => setMenuOpen(false)
     },
     { type: "divider" },
     {
@@ -52,16 +54,27 @@ export function UserMenu({ username, displayName }: Props) {
       icon: <LogoutOutlined />,
       label: loggingOut ? "正在退出…" : "退出登录",
       disabled: loggingOut,
-      onClick: onLogout
+      onClick: () => {
+        setMenuOpen(false);
+        void onLogout();
+      }
     }
   ];
 
   return (
-    <Dropdown menu={{ items }} placement="bottomRight" trigger={["click"]}>
+    <Dropdown
+      menu={{ items }}
+      placement="bottomRight"
+      trigger={["click"]}
+      open={menuOpen}
+      onOpenChange={setMenuOpen}
+    >
       <button
         type="button"
         className="app-user-trigger"
         aria-label="账号菜单"
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
         style={{
           background: "transparent",
           border: "none",

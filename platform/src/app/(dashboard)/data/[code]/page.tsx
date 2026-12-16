@@ -6,6 +6,7 @@ import { KLinePage } from "./KLinePage";
 export default async function Page({ params }: { params: Promise<{ code: string }> }) {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
+  if (!user.permissions.includes("data:read")) redirect("/dashboard");
 
   const { code } = await params;
   const stock = await dataService.getStock(code);

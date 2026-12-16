@@ -109,6 +109,7 @@ export function NetworkSettingsPage() {
   const [error, setError] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<NetworkProxyTestResult | null>(null);
   const mountedRef = useRef(true);
+  const dirtyRef = useRef(false);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -148,8 +149,9 @@ export function NetworkSettingsPage() {
 
   // Sync the form only after the Form is mounted (info != null), otherwise
   // AntD warns that the form instance is not connected to a Form element.
+  // 保留用户尚未保存的编辑，后台刷新不覆盖输入。
   useEffect(() => {
-    if (!info) return;
+    if (!info || dirtyRef.current) return;
     form.setFieldsValue({
       proxyUrl: info.settings.proxyUrl,
       username: info.settings.username,
@@ -159,6 +161,7 @@ export function NetworkSettingsPage() {
   }, [info, form]);
 
   async function save(values: FormValues) {
+    if (saving || testing) return;
     setSaving(true);
     try {
       const res = await fetch("/api/admin/network", {
@@ -182,6 +185,8 @@ export function NetworkSettingsPage() {
         environment: payload.environment,
         settingsPath: payload.settingsPath ?? "",
       };
+      dirtyRef.current = false;
+      setTestResult(null);
       setInfo(next);
       message.success(
         payload.daemonRestarted
@@ -197,7 +202,9 @@ export function NetworkSettingsPage() {
   }
 
   async function runTest() {
+    if (testing || saving) return;
     setTesting(true);
+    setTestResult(null);
     try {
       const draft = {
         proxyUrl: form.getFieldValue("proxyUrl") ?? "",
@@ -274,11 +281,13 @@ export function NetworkSettingsPage() {
       ) : null}
 
       {!info ? (
-        <section className="panel">
-          <div className="panel-loading">
-            {loading ? "正在读取网络代理配置…" : "暂无网络代理配置"}
-          </div>
-        </section>
+        error ? null : (
+          <section className="panel">
+            <div className="panel-loading">
+              {loading ? "正在读取网络代理配置…" : "暂无网络代理配置"}
+            </div>
+          </section>
+        )
       ) : (
         <>
           <div className="summary-grid">
@@ -333,6 +342,10 @@ export function NetworkSettingsPage() {
                   scopeKeys: savedScopeKeys,
                 }}
                 onFinish={(values) => void save(values)}
+                onValuesChange={() => {
+                  dirtyRef.current = true;
+                  setTestResult(null);
+                }}
               >
                 <Form.Item
                   label="代理地址"
@@ -398,20 +411,24 @@ export function NetworkSettingsPage() {
                     htmlType="submit"
                     icon={<SaveOutlined />}
                     loading={saving}
+                    disabled={testing}
                   >
                     保存配置
                   </Button>
                   <Button
                     icon={<ApiOutlined />}
                     loading={testing}
+                    disabled={saving}
                     onClick={() => void runTest()}
                   >
                     检测连通性
                   </Button>
                   <Button
                     htmlType="button"
-                    disabled={saving}
+                    disabled={saving || testing}
                     onClick={() => {
+                      dirtyRef.current = false;
+                      setTestResult(null);
                       form.setFieldsValue({
                         proxyUrl: savedProxy,
                         username: savedUsername,

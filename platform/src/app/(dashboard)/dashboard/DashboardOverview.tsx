@@ -1,6 +1,6 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
-import { App, Button, Progress, Table } from "antd";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Alert, App, Button, Progress, Table } from "antd";
 import type { TableProps } from "antd";
 import {
   StockOutlined,
@@ -306,22 +306,32 @@ export function DashboardOverview() {
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const requestSeqRef = useRef(0);
 
   const refresh = useCallback(
     async (manual = false) => {
+      const seq = ++requestSeqRef.current;
       if (manual) setRefreshing(true);
       try {
-        const response = await fetch("/api/dashboard/stats");
+        const response = await fetch("/api/dashboard/stats", { cache: "no-store" });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data: DashboardStats = await response.json();
+        if (seq !== requestSeqRef.current) return;
         setStats(data);
+        setError(null);
         if (manual) message.success("数据已刷新");
       } catch (err) {
+        if (seq !== requestSeqRef.current) return;
         console.error("dashboard refresh failed:", err);
+        const detail = err instanceof Error ? err.message : "未知错误";
+        setError(`概览数据加载失败（${detail}）`);
         if (manual) message.error("加载概览失败，请稍后重试");
       } finally {
-        setLoading(false);
-        if (manual) setRefreshing(false);
+        if (seq === requestSeqRef.current) {
+          setLoading(false);
+          if (manual) setRefreshing(false);
+        }
       }
     },
     [message]
@@ -340,7 +350,7 @@ export function DashboardOverview() {
     };
   }, [refresh]);
 
-  if (loading || !stats) {
+  if (!stats) {
     return (
       <div className="page-stack">
         <div className="page-head">
@@ -348,12 +358,37 @@ export function DashboardOverview() {
             <h1 className="page-title">平台概览</h1>
             <p className="page-subtitle">数据、任务与市场覆盖一览</p>
           </div>
+          {error ? (
+            <div className="page-head-actions">
+              <Button
+                icon={<ReloadOutlined />}
+                loading={loading || refreshing}
+                onClick={() => void refresh(true)}
+              >
+                重试
+              </Button>
+            </div>
+          ) : null}
         </div>
-        <div className="kpi-grid">
-          {[0, 1, 2, 3].map((slot) => (
-            <div className="kpi-card" key={slot} style={{ minHeight: 112 }} />
-          ))}
-        </div>
+        {error ? (
+          <Alert
+            type="error"
+            showIcon
+            message="概览数据加载失败"
+            description={error}
+            action={
+              <Button size="small" onClick={() => void refresh(true)}>
+                重试
+              </Button>
+            }
+          />
+        ) : (
+          <div className="kpi-grid">
+            {[0, 1, 2, 3].map((slot) => (
+              <div className="kpi-card" key={slot} style={{ minHeight: 112 }} />
+            ))}
+          </div>
+        )}
       </div>
     );
   }
@@ -381,6 +416,20 @@ export function DashboardOverview() {
           </Button>
         </div>
       </div>
+
+      {error ? (
+        <Alert
+          type="warning"
+          showIcon
+          message="数据刷新失败，当前展示的是上次成功加载的结果"
+          description={error}
+          action={
+            <Button size="small" onClick={() => void refresh(true)}>
+              重试
+            </Button>
+          }
+        />
+      ) : null}
 
       <div className="kpi-grid">
         <KpiCard

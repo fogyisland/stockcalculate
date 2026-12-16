@@ -1,7 +1,10 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import {
+  Alert,
+  App,
   Button,
   Card,
   Col,
@@ -19,10 +22,10 @@ import {
   Tabs,
   Tag,
   Typography,
-  message,
 } from "antd";
 import type { TableProps } from "antd";
 import type { ScreenFilter, ScreenRow, SortSpec } from "@/lib/data-service";
+import { apiErrorMessage } from "@/lib/ui-errors";
 import { MeiHuaPage } from "./MeiHuaPage";
 
 /**
@@ -370,7 +373,7 @@ function RangeField({
     <Form.Item label={label} extra={placeholder} style={{ marginBottom: 12 }}>
       <Space.Compact style={{ width: "100%" }}>
         <Form.Item name={[name, 0]} noStyle>
-          <InputNumber placeholder="最小" style={{ width: "45%" }} />
+          <InputNumber placeholder="最小" style={{ width: "45%" }} aria-label={`${label}最小值`} />
         </Form.Item>
         <span
           style={{
@@ -383,7 +386,7 @@ function RangeField({
           -
         </span>
         <Form.Item name={[name, 1]} noStyle>
-          <InputNumber placeholder="最大" style={{ width: "45%" }} />
+          <InputNumber placeholder="最大" style={{ width: "45%" }} aria-label={`${label}最大值`} />
         </Form.Item>
       </Space.Compact>
     </Form.Item>
@@ -412,6 +415,7 @@ export function ScreenerPage() {
 
 export function TechnicalScreener() {
   const router = useRouter();
+  const { message } = App.useApp();
   const [form] = Form.useForm<FormValues>();
   const [industries, setIndustries] = useState<string[]>([]);
   const [sort, setSort] = useState<SortSpec>(DEFAULT_SORT);
@@ -419,6 +423,7 @@ export function TechnicalScreener() {
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [results, setResults] = useState<RunResult | null>(null);
   const [loading, setLoading] = useState(false);
+  const [queryError, setQueryError] = useState<string | null>(null);
   const [presets, setPresets] = useState<Preset[]>([]);
   const [selectedPreset, setSelectedPreset] = useState<string | undefined>();
   const [saveOpen, setSaveOpen] = useState(false);
@@ -440,6 +445,7 @@ export function TechnicalScreener() {
     ) => {
       const id = ++reqId.current;
       setLoading(true);
+      setQueryError(null);
       try {
         const r = await fetch("/api/screener/run", {
           method: "POST",
@@ -454,7 +460,9 @@ export function TechnicalScreener() {
         if (id !== reqId.current) return;
         if (!r.ok) {
           const e: { error?: string } = await r.json().catch(() => ({}));
-          message.error(`查询失败: ${e.error ?? r.status}`);
+          const detail = apiErrorMessage(e.error, `HTTP ${r.status}`);
+          setResults(null);
+          setQueryError(detail);
           return;
         }
         const d: RunResult = await r.json();
@@ -462,7 +470,9 @@ export function TechnicalScreener() {
         setResults(d);
       } catch (err) {
         if (id !== reqId.current) return;
-        message.error(err instanceof Error ? err.message : "查询失败");
+        console.error("screener query failed:", err);
+        setResults(null);
+        setQueryError(err instanceof Error ? err.message : "查询失败，请稍后重试");
       } finally {
         if (id === reqId.current) setLoading(false);
       }
@@ -506,7 +516,7 @@ export function TechnicalScreener() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [message]);
 
   // Restore state from the URL (if any) and run the first query. Runs once —
   // afterwards the URL is written by `apply`, never read back.
@@ -595,7 +605,10 @@ export function TechnicalScreener() {
   const onDeletePreset = () => {
     if (!selectedPreset) return;
     const next = presets.filter(p => p.name !== selectedPreset);
-    writePresets(next);
+    if (!writePresets(next)) {
+      message.error("删除预设失败（浏览器存储不可用）");
+      return;
+    }
     setPresets(next);
     setSelectedPreset(undefined);
     message.success("预设已删除");
@@ -613,6 +626,11 @@ export function TechnicalScreener() {
       fixed: "left",
       sorter: true,
       sortOrder: sortOrderOf("code"),
+      render: (code: string) => (
+        <Link href={`/data/${encodeURIComponent(code)}`} onClick={(e) => e.stopPropagation()}>
+          {code}
+        </Link>
+      ),
     },
     { title: "名称", dataIndex: "name", key: "name", width: 110 },
     { title: "市场", dataIndex: "market", key: "market", width: 70 },
@@ -757,9 +775,10 @@ export function TechnicalScreener() {
                   placeholder="加载预设"
                   style={{ width: 150 }}
                   value={selectedPreset}
-                  onChange={onLoadPreset}
+                  onSelect={onLoadPreset}
                   notFoundContent="暂无预设"
                   options={presets.map(p => ({ value: p.name, label: p.name }))}
+                  aria-label="加载预设"
                 />
                 <Popconfirm
                   title="删除该预设？"
@@ -781,6 +800,20 @@ export function TechnicalScreener() {
             size="small"
             extra={results ? <Tag color="blue">共 {results.total} 条</Tag> : null}
           >
+            {queryError ? (
+              <Alert
+                type="error"
+                showIcon
+                message="选股查询失败"
+                description={queryError}
+                style={{ marginBottom: 12 }}
+                action={
+                  <Button size="small" loading={loading} onClick={onSearch}>
+                    重试
+                  </Button>
+                }
+              />
+            ) : null}
             <Table<ScreenRow>
               rowKey="code"
               size="small"
@@ -790,9 +823,10 @@ export function TechnicalScreener() {
               onChange={onTableChange}
               scroll={{ x: 1100 }}
               onRow={record => ({
-                onClick: () => router.push(`/data/${record.code}`),
+                onClick: () => router.push(`/data/${encodeURIComponent(record.code)}`),
                 style: { cursor: "pointer" },
               })}
+              locale={{ emptyText: queryError ? "查询失败，请重试" : "暂无符合条件的股票" }}
               pagination={{
                 current: page,
                 pageSize,

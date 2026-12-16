@@ -1,7 +1,8 @@
 "use client";
-import { useEffect, useState } from "react";
-import { Card, Space, Table, Tag, Typography } from "antd";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Alert, Button, Card, Space, Table, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
+import { apiErrorMessage } from "@/lib/ui-errors";
 
 interface PredictionHistoryRow {
   tradeDate: string;
@@ -25,6 +26,7 @@ interface PredictionDetailResponse {
   code: string;
   count: number;
   history: PredictionHistoryRow[];
+  error?: string;
 }
 
 interface FactorDetailResponse {
@@ -32,6 +34,7 @@ interface FactorDetailResponse {
   date: string;
   count: number;
   factors: FactorRow[];
+  error?: string;
 }
 
 const CLASS_LABEL: Record<PredictionHistoryRow["predClass"], string> = {
@@ -61,49 +64,69 @@ function formatPct(n: number): string {
 export function PredictionDetailPage({ code }: { code: string }) {
   const [history, setHistory] = useState<PredictionHistoryRow[]>([]);
   const [factors, setFactors] = useState<FactorRow[]>([]);
-  const [loadingHistory, setLoadingHistory] = useState(false);
-  const [loadingFactors, setLoadingFactors] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [loadingHistory, setLoadingHistory] = useState(true);
+  const [loadingFactors, setLoadingFactors] = useState(true);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [factorsError, setFactorsError] = useState<string | null>(null);
+  const historySeqRef = useRef(0);
+  const factorsSeqRef = useRef(0);
 
-  useEffect(() => {
-    void (async () => {
-      setLoadingHistory(true);
-      try {
-        const r = await fetch(`/api/predictions/${encodeURIComponent(code)}?limit=90`);
-        if (!r.ok) {
-          const e = (await r.json().catch(() => ({}))) as { error?: string };
-          setError(e.error ?? `HTTP ${r.status}`);
-          return;
-        }
-        const d = (await r.json()) as PredictionDetailResponse;
-        setHistory(d.history ?? []);
-      } catch (e) {
-        setError((e as Error).message);
-      } finally {
-        setLoadingHistory(false);
+  const loadHistory = useCallback(async () => {
+    const seq = ++historySeqRef.current;
+    setLoadingHistory(true);
+    setHistoryError(null);
+    try {
+      const r = await fetch(`/api/predictions/${encodeURIComponent(code)}?limit=90`, {
+        cache: "no-store",
+      });
+      const d = (await r.json().catch(() => ({}))) as PredictionDetailResponse;
+      if (seq !== historySeqRef.current) return;
+      if (!r.ok) {
+        throw new Error(apiErrorMessage(d.error, `加载历史预测失败（HTTP ${r.status}）`));
       }
-    })();
+      setHistory(Array.isArray(d.history) ? d.history : []);
+    } catch (e) {
+      if (seq !== historySeqRef.current) return;
+      console.error("load prediction history failed:", e);
+      setHistoryError(e instanceof Error ? e.message : "加载历史预测失败");
+    } finally {
+      if (seq === historySeqRef.current) setLoadingHistory(false);
+    }
+  }, [code]);
+
+  const loadFactors = useCallback(async () => {
+    const seq = ++factorsSeqRef.current;
+    setLoadingFactors(true);
+    setFactorsError(null);
+    try {
+      const r = await fetch(`/api/predictions/factors/${encodeURIComponent(code)}`, {
+        cache: "no-store",
+      });
+      const d = (await r.json().catch(() => ({}))) as FactorDetailResponse;
+      if (seq !== factorsSeqRef.current) return;
+      if (!r.ok) {
+        throw new Error(apiErrorMessage(d.error, `加载当日因子失败（HTTP ${r.status}）`));
+      }
+      setFactors(Array.isArray(d.factors) ? d.factors : []);
+    } catch (e) {
+      if (seq !== factorsSeqRef.current) return;
+      console.error("load prediction factors failed:", e);
+      setFactorsError(e instanceof Error ? e.message : "加载当日因子失败");
+    } finally {
+      if (seq === factorsSeqRef.current) setLoadingFactors(false);
+    }
   }, [code]);
 
   useEffect(() => {
-    void (async () => {
-      setLoadingFactors(true);
-      try {
-        const r = await fetch(`/api/predictions/factors/${encodeURIComponent(code)}`);
-        if (!r.ok) {
-          const e = (await r.json().catch(() => ({}))) as { error?: string };
-          setError(e.error ?? `HTTP ${r.status}`);
-          return;
-        }
-        const d = (await r.json()) as FactorDetailResponse;
-        setFactors(d.factors ?? []);
-      } catch (e) {
-        setError((e as Error).message);
-      } finally {
-        setLoadingFactors(false);
-      }
-    })();
-  }, [code]);
+    setHistory([]);
+    setFactors([]);
+    void loadHistory();
+    void loadFactors();
+    return () => {
+      historySeqRef.current += 1;
+      factorsSeqRef.current += 1;
+    };
+  }, [loadHistory, loadFactors]);
 
   const historyColumns: ColumnsType<PredictionHistoryRow> = [
     { title: "交易日", dataIndex: "tradeDate", width: 110 },
@@ -166,14 +189,34 @@ export function PredictionDetailPage({ code }: { code: string }) {
         预测明细 — {code}
       </Typography.Title>
 
-      {error && (
-        <Typography.Text type="danger">加载失败: {error}</Typography.Text>
-      )}
+      {historyError ? (
+        <Alert
+          type="error"
+          showIcon
+          message="历史预测加载失败"
+          description={historyError}
+          action={
+            <Button size="small" loading={loadingHistory} onClick={() => void loadHistory()}>
+              重试
+            </Button>
+          }
+        />
+      ) : null}
+      {factorsError ? (
+        <Alert
+          type="error"
+          showIcon
+          message="当日因子加载失败"
+          description={factorsError}
+          action={
+            <Button size="small" loading={loadingFactors} onClick={() => void loadFactors()}>
+              重试
+            </Button>
+          }
+        />
+      ) : null}
 
-      <Card
-        size="small"
-        title={`历史预测 (近 90 个交易日, ${history.length})`}
-      >
+      <Card size="small" title={`历史预测 (近 90 个交易日, ${history.length})`}>
         <Table
           rowKey={(r) => r.tradeDate}
           dataSource={history}
@@ -181,6 +224,8 @@ export function PredictionDetailPage({ code }: { code: string }) {
           loading={loadingHistory}
           pagination={false}
           size="small"
+          scroll={{ x: 760 }}
+          locale={{ emptyText: historyError ? "加载失败，请重试" : "暂无历史预测" }}
         />
       </Card>
 
@@ -192,6 +237,8 @@ export function PredictionDetailPage({ code }: { code: string }) {
           loading={loadingFactors}
           pagination={false}
           size="small"
+          scroll={{ x: 540 }}
+          locale={{ emptyText: factorsError ? "加载失败，请重试" : "暂无当日因子" }}
         />
       </Card>
     </Space>

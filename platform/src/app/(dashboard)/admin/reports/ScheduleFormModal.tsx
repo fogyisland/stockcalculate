@@ -1,17 +1,19 @@
 "use client";
 import { useState } from "react";
 import {
+  App,
   DatePicker,
   Form,
   Input,
   Modal,
   Radio,
   Select,
-  message,
 } from "antd";
 import { CronExpressionParser } from "cron-parser";
+import dayjs from "dayjs";
 import { REPORT_TYPES, REPORT_TYPE_LABEL } from "@/lib/report-types";
 import type { ReportType } from "@/types/reports";
+import { apiErrorMessage } from "@/lib/ui-errors";
 
 interface ScheduleParams {
   codes?: string[];
@@ -33,8 +35,10 @@ interface Props {
 }
 
 const CODE_RE = /^[0-9]{6}$/;
+const USER_ID_RE = /^[0-9]+$/;
 
 export function ScheduleFormModal({ editing, onClose, onSaved }: Props) {
+  const { message } = App.useApp();
   const [type, setType] = useState<ReportType>(editing?.type ?? "stock_research");
   const [cron, setCron] = useState(editing?.cron ?? "0 9 * * *");
   const [codes, setCodes] = useState<string[]>(editing?.params?.codes ?? []);
@@ -65,53 +69,60 @@ export function ScheduleFormModal({ editing, onClose, onSaved }: Props) {
   const typeLocked = !!editing;
 
   async function save() {
+    if (saving) return;
     if (cronError) {
-      message.error(cronError ?? "");
+      message.error(cronError);
       return;
     }
-    setSaving(true);
 
     const params: Record<string, unknown> = { type };
     if (type === "stock_research") {
-      if (codes.length === 0 || codes.length > 10) {
+      const trimmedCodes = codes.map((code) => code.trim());
+      if (trimmedCodes.length === 0 || trimmedCodes.length > 10) {
         message.error("请选 1-10 个股票代码");
-        setSaving(false);
         return;
       }
-      if (!codes.every(c => CODE_RE.test(c))) {
+      if (!trimmedCodes.every((c) => CODE_RE.test(c))) {
         message.error("代码必须是 6 位数字");
-        setSaving(false);
         return;
       }
-      params.codes = codes;
+      params.codes = trimmedCodes;
     } else if (type === "screener_result") {
       try {
-        params.query = JSON.parse(query);
+        const parsed: unknown = JSON.parse(query);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          message.error("query 必须是 JSON 对象");
+          return;
+        }
+        params.query = parsed as Record<string, unknown>;
       } catch {
         message.error("query 必须是合法 JSON");
-        setSaving(false);
         return;
       }
     } else if (type === "watchlist_snapshot") {
       if (ownerMode === "specific") {
-        if (!ownerUserId) {
+        const trimmedOwner = (ownerUserId ?? "").trim();
+        if (!trimmedOwner) {
           message.error("请指定用户");
-          setSaving(false);
           return;
         }
-        params.ownerUserId = ownerUserId;
+        if (!USER_ID_RE.test(trimmedOwner)) {
+          message.error("用户 ID 必须是数字");
+          return;
+        }
+        params.ownerUserId = trimmedOwner;
       }
     } else if (type === "market_summary") {
       if (dateMode === "specific") {
         if (!date) {
           message.error("请选日期");
-          setSaving(false);
           return;
         }
         params.date = date;
       }
     }
 
+    setSaving(true);
     try {
       const url = editing ? `/api/admin/reports/${editing.id}` : "/api/admin/reports";
       const method = editing ? "PATCH" : "POST";
@@ -125,16 +136,16 @@ export function ScheduleFormModal({ editing, onClose, onSaved }: Props) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
+      const payload = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        message.error(err.error ?? "保存失败");
-        setSaving(false);
+        message.error(apiErrorMessage(payload.error, `保存失败（HTTP ${res.status}）`));
         return;
       }
       message.success("已保存");
       onSaved();
-    } catch {
-      message.error("网络错误");
+    } catch (err) {
+      console.error("save report schedule failed:", err);
+      message.error("网络错误，请检查连接后重试");
     } finally {
       setSaving(false);
     }
@@ -144,44 +155,65 @@ export function ScheduleFormModal({ editing, onClose, onSaved }: Props) {
     <Modal
       open
       title={editing ? "编辑调度" : "新建调度"}
-      onCancel={onClose}
-      onOk={save}
+      onCancel={() => {
+        if (!saving) onClose();
+      }}
+      onOk={() => void save()}
       confirmLoading={saving}
+      closable={!saving}
+      maskClosable={!saving}
+      cancelButtonProps={{ disabled: saving }}
       okText="保存"
       cancelText="取消"
       width={640}
     >
       <Form layout="vertical">
-        <Form.Item label="报告类型" required>
+        <Form.Item label="报告类型" htmlFor="schedule-type" required>
           <Select
+            id="schedule-type"
             value={type}
             onChange={setType}
-            options={REPORT_TYPES.map(t => ({ value: t, label: REPORT_TYPE_LABEL[t] }))}
+            options={REPORT_TYPES.map((t) => ({ value: t, label: REPORT_TYPE_LABEL[t] }))}
             disabled={typeLocked}
+            aria-label="报告类型"
           />
         </Form.Item>
 
-        <Form.Item label="Cron 表达式" required help={cronError ?? "5 字段: 分 时 日 月 周"}>
-          <Input value={cron} onChange={e => setCron(e.target.value)} disabled={!!editing} />
+        <Form.Item
+          label="Cron 表达式"
+          htmlFor="schedule-cron"
+          required
+          validateStatus={cronError ? "error" : undefined}
+          help={cronError ?? "5 字段: 分 时 日 月 周"}
+        >
+          <Input
+            id="schedule-cron"
+            value={cron}
+            onChange={(e) => setCron(e.target.value)}
+            disabled={!!editing}
+          />
         </Form.Item>
 
         {type === "stock_research" && (
-          <Form.Item label="股票代码" required help="1-10 个, 6 位数字">
+          <Form.Item label="股票代码" htmlFor="schedule-codes" required help="1-10 个, 6 位数字">
             <Select
+              id="schedule-codes"
               mode="tags"
               value={codes}
               onChange={(v) => setCodes(v as string[])}
               maxCount={10}
               placeholder="例: 000001, 600519"
+              aria-label="股票代码"
             />
           </Form.Item>
         )}
 
         {type === "screener_result" && (
-          <Form.Item label="Screener Query (JSON)" required>
+          <Form.Item label="Screener Query (JSON)" htmlFor="schedule-query" required>
             <Input.TextArea
+              id="schedule-query"
               value={query}
-              onChange={e => setQuery(e.target.value)}
+              onChange={(e) => setQuery(e.target.value)}
               rows={6}
               placeholder='{"industry": "银行"}'
             />
@@ -191,14 +223,28 @@ export function ScheduleFormModal({ editing, onClose, onSaved }: Props) {
         {type === "watchlist_snapshot" && (
           <>
             <Form.Item label="范围">
-              <Radio.Group value={ownerMode} onChange={e => setOwnerMode(e.target.value)}>
+              <Radio.Group
+                value={ownerMode}
+                onChange={(e) => setOwnerMode(e.target.value)}
+                aria-label="快照范围"
+              >
                 <Radio value="all">全部用户</Radio>
                 <Radio value="specific">指定用户</Radio>
               </Radio.Group>
             </Form.Item>
             {ownerMode === "specific" && (
-              <Form.Item label="用户 ID" required>
-                <Input value={ownerUserId ?? ""} onChange={e => setOwnerUserId(e.target.value)} />
+              <Form.Item
+                label="用户 ID"
+                htmlFor="schedule-owner"
+                required
+                help="目标用户数字 ID"
+              >
+                <Input
+                  id="schedule-owner"
+                  value={ownerUserId ?? ""}
+                  onChange={(e) => setOwnerUserId(e.target.value)}
+                  inputMode="numeric"
+                />
               </Form.Item>
             )}
           </>
@@ -207,16 +253,23 @@ export function ScheduleFormModal({ editing, onClose, onSaved }: Props) {
         {type === "market_summary" && (
           <>
             <Form.Item label="目标日期">
-              <Radio.Group value={dateMode} onChange={e => setDateMode(e.target.value)}>
+              <Radio.Group
+                value={dateMode}
+                onChange={(e) => setDateMode(e.target.value)}
+                aria-label="目标日期模式"
+              >
                 <Radio value="yesterday">昨日</Radio>
                 <Radio value="specific">指定日期</Radio>
               </Radio.Group>
             </Form.Item>
             {dateMode === "specific" && (
-              <Form.Item label="日期" required>
+              <Form.Item label="日期" htmlFor="schedule-date" required>
                 <DatePicker
+                  id="schedule-date"
+                  value={date ? dayjs(date) : null}
                   onChange={(d) => setDate(d ? d.format("YYYY-MM-DD") : undefined)}
                   disabledDate={(d) => d.isAfter(new Date(), "day")}
+                  aria-label="目标日期"
                 />
               </Form.Item>
             )}

@@ -16,21 +16,23 @@ export const runtime = "nodejs";
 export const GET = apiHandler(async (_req: NextRequest) => {
   await requirePermission("report:config");
 
-  const [models, latestBacktest] = await Promise.all([
+  const [models, modelsCount, latestBacktest, backtestCount] = await Promise.all([
     prisma.modelArtifact.findMany({
       orderBy: { trainDate: "desc" },
       take: 10,
     }),
+    prisma.modelArtifact.count(),
     prisma.backtestRun.findMany({
       orderBy: { endDate: "desc" },
       take: 5,
     }),
+    prisma.backtestRun.count(),
   ]);
 
   return NextResponse.json({
     models,
-    modelsCount: models.length,
+    modelsCount,
     latestBacktest,
-    backtestCount: latestBacktest.length,
+    backtestCount,
   });
 });

@@ -1,8 +1,9 @@
 "use client";
-import { useEffect, useState, useCallback } from "react";
-import { Card, Input, Space, Table, Tag, Typography, message } from "antd";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Alert, Button, Card, Input, Space, Table, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import Link from "next/link";
+import { apiErrorMessage } from "@/lib/ui-errors";
 
 interface PredictionRow {
   tradeDate: string;
@@ -20,6 +21,7 @@ interface PredictResponse {
   date: string;
   count: number;
   predictions: PredictionRow[];
+  error?: string;
 }
 
 const CLASS_LABEL: Record<PredictionRow["predClass"], string> = {
@@ -38,47 +40,60 @@ function formatPct(n: number): string {
   return `${(n * 100).toFixed(1)}%`;
 }
 
+function normalizeLimit(raw: string): number {
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return 50;
+  return Math.min(200, Math.max(1, Math.round(parsed)));
+}
+
 export function PredictionsPage() {
   const [rows, setRows] = useState<PredictionRow[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [limit, setLimit] = useState<string>("50");
   const [error, setError] = useState<string | null>(null);
+  const requestSeqRef = useRef(0);
 
-  const load = useCallback(async () => {
-    const lim = Math.min(200, Math.max(1, Number(limit) || 50));
+  const load = useCallback(async (lim: number) => {
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       // No `date` param — the API normalizes to Beijing "today". Per the brief
       // this is acceptable for v1; a future date picker would hit the same
       // route with `?date=YYYYMMDD`.
-      const r = await fetch(`/api/predictions?limit=${lim}`);
+      const r = await fetch(`/api/predictions?limit=${lim}`, { cache: "no-store" });
+      const d = (await r.json().catch(() => ({}))) as PredictResponse;
+      if (seq !== requestSeqRef.current) return;
       if (!r.ok) {
-        const e = (await r.json().catch(() => ({}))) as { error?: string };
-        setError(e.error ?? `HTTP ${r.status}`);
-        return;
+        throw new Error(apiErrorMessage(d.error, `加载失败（HTTP ${r.status}）`));
       }
-      const d = (await r.json()) as PredictResponse;
-      setRows(d.predictions ?? []);
+      setRows(Array.isArray(d.predictions) ? d.predictions : []);
     } catch (e) {
-      const msg = (e as Error).message;
-      setError(msg);
-      message.error(`加载失败: ${msg}`);
+      if (seq !== requestSeqRef.current) return;
+      console.error("load predictions failed:", e);
+      setError(e instanceof Error ? e.message : "加载预测结果失败");
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) setLoading(false);
     }
-  }, [limit]);
+  }, []);
 
+  // 输入防抖，避免每次按键都发起请求。
   useEffect(() => {
-    void load();
-  }, [load]);
+    const timer = window.setTimeout(() => {
+      void load(normalizeLimit(limit));
+    }, 400);
+    return () => {
+      window.clearTimeout(timer);
+      requestSeqRef.current += 1;
+    };
+  }, [limit, load]);
 
   const columns: ColumnsType<PredictionRow> = [
     {
       title: "代码",
       dataIndex: "code",
       width: 100,
-      render: (code: string) => <Link href={`/predictions/${code}`}>{code}</Link>,
+      render: (code: string) => <Link href={`/predictions/${encodeURIComponent(code)}`}>{code}</Link>,
     },
     {
       title: "预测类别",
@@ -122,7 +137,7 @@ export function PredictionsPage() {
 
   return (
     <Space direction="vertical" style={{ width: "100%" }} size="middle">
-      <Space style={{ justifyContent: "space-between", width: "100%" }}>
+      <Space style={{ justifyContent: "space-between", width: "100%" }} wrap>
         <Typography.Title level={3} style={{ margin: 0 }}>
           预测结果
         </Typography.Title>
@@ -131,30 +146,45 @@ export function PredictionsPage() {
             type="number"
             value={limit}
             onChange={(e) => setLimit(e.target.value)}
-            style={{ width: 80 }}
+            onBlur={() => setLimit(String(normalizeLimit(limit)))}
+            style={{ width: 96 }}
             min={1}
             max={200}
             placeholder="条数"
+            aria-label="显示条数"
+            addonBefore="条数"
           />
+          <Button
+            loading={loading}
+            onClick={() => {
+              const normalized = normalizeLimit(limit);
+              setLimit(String(normalized));
+              void load(normalized);
+            }}
+          >
+            刷新
+          </Button>
         </Space>
       </Space>
+
+      {error ? (
+        <Alert
+          type="error"
+          showIcon
+          message="预测结果加载失败"
+          description={error}
+          action={
+            <Button size="small" loading={loading} onClick={() => void load(normalizeLimit(limit))}>
+              重试
+            </Button>
+          }
+        />
+      ) : null}
 
       <Card
         size="small"
         title={rows.length > 0 ? `按强势概率排序 (${rows.length})` : "按强势概率排序"}
       >
-        {error && (
-          <Typography.Text type="danger">
-            加载失败: {error}
-          </Typography.Text>
-        )}
-        {!error && rows.length === 0 && !loading && (
-          <Typography.Text type="secondary">
-            暂无预测数据。可尝试点击「刷新」拉取最新结果，或前往
-            <Link href="/admin/predictions/operations">触发操作</Link>
-            手动重跑训练。
-          </Typography.Text>
-        )}
         <Table
           rowKey={(r) => `${r.tradeDate}-${r.code}`}
           dataSource={rows}
@@ -162,6 +192,18 @@ export function PredictionsPage() {
           loading={loading}
           pagination={false}
           size="small"
+          scroll={{ x: 780 }}
+          locale={{
+            emptyText: error ? (
+              "加载失败，请重试"
+            ) : (
+              <span>
+                暂无预测数据。可点击「刷新」拉取最新结果，或前往
+                <Link href="/admin/predictions/operations">触发操作</Link>
+                手动重跑训练。
+              </span>
+            ),
+          }}
         />
       </Card>
     </Space>

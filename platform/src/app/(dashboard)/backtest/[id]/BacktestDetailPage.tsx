@@ -1,6 +1,7 @@
 "use client";
-import { useEffect, useState, useMemo } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useParams } from "next/navigation";
+import Link from "next/link";
 import {
   Alert,
   Button,
@@ -12,7 +13,6 @@ import {
   Statistic,
   Table,
   Typography,
-  message,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import EquityCurveChart from "@/components/(dashboard)/EquityCurveChart";
@@ -22,6 +22,7 @@ import type {
   EquityPoint,
   TradeRow,
 } from "@/lib/backtest-types";
+import { apiErrorMessage } from "@/lib/ui-errors";
 
 function formatPct(n: number | null): string {
   return n === null ? "—" : `${(n * 100).toFixed(2)}%`;
@@ -57,46 +58,49 @@ function deriveEquity(trades: TradeRow[]): EquityPoint[] {
 export function BacktestDetailPage() {
   const params = useParams<{ id: string }>();
   const runId = params?.id ?? "";
-  const router = useRouter();
   const [data, setData] = useState<BacktestDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const requestSeqRef = useRef(0);
+
+  const load = useCallback(async () => {
+    if (!runId) {
+      setLoading(false);
+      setError("缺少回测编号，请从回测列表进入");
+      return;
+    }
+    const seq = ++requestSeqRef.current;
+    setLoading(true);
+    setError(null);
+    try {
+      const r = await fetch(`/api/backtest/${encodeURIComponent(runId)}`, { cache: "no-store" });
+      const payload = (await r.json().catch(() => ({}))) as Partial<BacktestDetailResponse> & {
+        error?: string;
+      };
+      if (seq !== requestSeqRef.current) return;
+      if (r.status === 404) {
+        setError("回测不存在或无权访问");
+        return;
+      }
+      if (!r.ok) {
+        throw new Error(apiErrorMessage(payload.error, `加载失败（HTTP ${r.status}）`));
+      }
+      setData(payload as BacktestDetailResponse);
+    } catch (e) {
+      if (seq !== requestSeqRef.current) return;
+      console.error("load backtest detail failed:", e);
+      setError(e instanceof Error ? e.message : "加载回测详情失败");
+    } finally {
+      if (seq === requestSeqRef.current) setLoading(false);
+    }
+  }, [runId]);
 
   useEffect(() => {
-    if (!runId) return;
-    let cancelled = false;
-    (async () => {
-      setLoading(true);
-      setError(null);
-      try {
-        const r = await fetch(`/api/backtest/${runId}`);
-        if (cancelled) return;
-        if (r.status === 404) {
-          setError("回测不存在或无权访问");
-          return;
-        }
-        if (!r.ok) {
-          const e = (await r.json().catch(() => ({}))) as { error?: string };
-          const msg = e.error ?? `HTTP ${r.status}`;
-          setError(msg);
-          message.error(`加载失败: ${msg}`);
-          return;
-        }
-        const d = (await r.json()) as BacktestDetailResponse;
-        setData(d);
-      } catch (e) {
-        if (cancelled) return;
-        const msg = (e as Error).message;
-        setError(msg);
-        message.error(`加载失败: ${msg}`);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
+    void load();
     return () => {
-      cancelled = true;
+      requestSeqRef.current += 1;
     };
-  }, [runId]);
+  }, [load]);
 
   const equityPoints = useMemo(
     () => (data ? deriveEquity(data.trades) : []),
@@ -123,24 +127,45 @@ export function BacktestDetailPage() {
             showIcon
             message="加载失败"
             description={error}
+            action={
+              <Button size="small" loading={loading} onClick={() => void load()}>
+                重试
+              </Button>
+            }
           />
-          <Button onClick={() => router.push("/backtest")}>
-            返回列表
-          </Button>
+          <div>
+            <Link href="/backtest">
+              <Button>返回列表</Button>
+            </Link>
+          </div>
         </Space>
       </Card>
     );
   }
 
   if (!data) {
-    return null;
+    return (
+      <Card>
+        <Alert type="warning" showIcon message="未获取到回测数据" />
+      </Card>
+    );
   }
 
   const { run, trades, isSingleDay } = data;
 
   const tradeColumns: ColumnsType<TradeRow> = [
-    { title: "日期", dataIndex: "tradeDate", width: 110, sorter: (a, b) => a.tradeDate.localeCompare(b.tradeDate) },
-    { title: "代码", dataIndex: "code", width: 100, sorter: (a, b) => a.code.localeCompare(b.code) },
+    {
+      title: "日期",
+      dataIndex: "tradeDate",
+      width: 110,
+      sorter: (a, b) => a.tradeDate.localeCompare(b.tradeDate),
+    },
+    {
+      title: "代码",
+      dataIndex: "code",
+      width: 100,
+      sorter: (a, b) => a.code.localeCompare(b.code),
+    },
     {
       title: "方向",
       dataIndex: "side",
@@ -164,13 +189,13 @@ export function BacktestDetailPage() {
 
   return (
     <Space direction="vertical" style={{ width: "100%" }} size="middle">
-      <Space style={{ justifyContent: "space-between", width: "100%" }}>
+      <Space style={{ justifyContent: "space-between", width: "100%" }} wrap>
         <Typography.Title level={3} style={{ margin: 0 }}>
-          回测详情 · {run.runId.slice(0, 16)}…
+          回测详情 · {run.runId.length > 16 ? `${run.runId.slice(0, 16)}…` : run.runId}
         </Typography.Title>
-        <Button onClick={() => router.push("/backtest")}>
-          返回列表
-        </Button>
+        <Link href="/backtest">
+          <Button>返回列表</Button>
+        </Link>
       </Space>
 
       {isSingleDay && (
@@ -183,23 +208,43 @@ export function BacktestDetailPage() {
       )}
 
       <Card size="small">
-        <Row gutter={16}>
-          <Col span={4}>
-            <Statistic title="总收益" value={run.totalReturn ?? 0} formatter={() => formatPct(run.totalReturn)} />
+        <Row gutter={[16, 16]}>
+          <Col xs={12} sm={8} lg={4}>
+            <Statistic
+              title="总收益"
+              value={run.totalReturn ?? 0}
+              formatter={() => formatPct(run.totalReturn)}
+            />
           </Col>
-          <Col span={4}>
-            <Statistic title="Sharpe" value={run.sharpe ?? 0} formatter={() => formatNum(run.sharpe)} />
+          <Col xs={12} sm={8} lg={4}>
+            <Statistic
+              title="Sharpe"
+              value={run.sharpe ?? 0}
+              formatter={() => formatNum(run.sharpe)}
+            />
           </Col>
-          <Col span={4}>
-            <Statistic title="最大回撤" value={run.maxDrawdown ?? 0} formatter={() => formatPct(run.maxDrawdown)} />
+          <Col xs={12} sm={8} lg={4}>
+            <Statistic
+              title="最大回撤"
+              value={run.maxDrawdown ?? 0}
+              formatter={() => formatPct(run.maxDrawdown)}
+            />
           </Col>
-          <Col span={4}>
-            <Statistic title="命中率" value={run.hitRate ?? 0} formatter={() => formatPct(run.hitRate)} />
+          <Col xs={12} sm={8} lg={4}>
+            <Statistic
+              title="命中率"
+              value={run.hitRate ?? 0}
+              formatter={() => formatPct(run.hitRate)}
+            />
           </Col>
-          <Col span={4}>
-            <Statistic title="胜率" value={run.winRate ?? 0} formatter={() => formatPct(run.winRate)} />
+          <Col xs={12} sm={8} lg={4}>
+            <Statistic
+              title="胜率"
+              value={run.winRate ?? 0}
+              formatter={() => formatPct(run.winRate)}
+            />
           </Col>
-          <Col span={4}>
+          <Col xs={12} sm={8} lg={4}>
             <Statistic title="交易数" value={run.tradeCount} />
           </Col>
         </Row>
@@ -223,10 +268,11 @@ export function BacktestDetailPage() {
 
       <Card size="small" title={`交易明细 (${trades.length})`}>
         <Table
-          rowKey={(r) => `${r.tradeDate}_${r.code}`}
+          rowKey={(r, index) => `${r.tradeDate}_${r.code}_${r.side}_${r.ret}_${index ?? 0}`}
           dataSource={trades}
           columns={tradeColumns}
           size="small"
+          scroll={{ x: 560 }}
           pagination={{ pageSize: 20, showSizeChanger: false }}
           locale={{ emptyText: "暂无交易记录" }}
         />

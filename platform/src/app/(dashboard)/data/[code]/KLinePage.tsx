@@ -14,8 +14,16 @@ import {
 } from "antd";
 import { ArrowLeftOutlined, ReloadOutlined } from "@ant-design/icons";
 import dayjs, { Dayjs } from "dayjs";
+import { apiErrorMessage } from "@/lib/ui-errors";
 
-const ReactECharts = dynamic(() => import("echarts-for-react"), { ssr: false });
+const ReactECharts = dynamic(() => import("echarts-for-react"), {
+  ssr: false,
+  loading: () => (
+    <div className="kline-chart-placeholder">
+      <Spin />
+    </div>
+  ),
+});
 
 interface Stock {
   code: string;
@@ -116,7 +124,10 @@ export function KLinePage({ stock, hasDaily }: Props) {
         const response = await fetch(`/api/stocks/${stock.code}/daily?${params.toString()}`, {
           signal: controller.signal,
         });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        if (!response.ok) {
+          const payload = (await response.json().catch(() => ({}))) as { error?: string };
+          throw new Error(apiErrorMessage(payload.error, `HTTP ${response.status}`));
+        }
         const data = (await response.json()) as { bars?: DailyBar[] };
         if (controller.signal.aborted) return;
         setBars(Array.isArray(data.bars) ? data.bars : []);
@@ -124,7 +135,7 @@ export function KLinePage({ stock, hasDaily }: Props) {
         if (controller.signal.aborted) return;
         console.error("load daily bars failed:", err);
         setBars([]);
-        setError(err instanceof Error ? err.message : "未知错误");
+        setError(err instanceof Error ? err.message : "加载日线数据失败");
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
@@ -440,13 +451,19 @@ export function KLinePage({ stock, hasDaily }: Props) {
             <Spin spinning={loading}>
               <div className="kline-chart-wrap">
                 {bars.length > 0 ? (
-                  <ReactECharts
-                    option={option}
+                  <div
                     className="kline-chart"
-                    style={{ height: "100%", width: "100%" }}
-                    notMerge
-                    lazyUpdate
-                  />
+                    role="img"
+                    aria-label={`${stock.name}（${stock.code}）K 线走势图，${ADJUST_LABELS[adjust]}，共 ${bars.length} 个交易日，区间 ${bars[0].date} 至 ${bars[bars.length - 1].date}`}
+                  >
+                    <ReactECharts
+                      option={option}
+                      className="kline-chart"
+                      style={{ height: "100%", width: "100%" }}
+                      notMerge
+                      lazyUpdate
+                    />
+                  </div>
                 ) : !loading && !error ? (
                   <Empty description="所选区间暂无日线数据" style={{ padding: "70px 0" }} />
                 ) : (

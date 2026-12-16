@@ -1,9 +1,12 @@
 "use client";
-import { useEffect, useState } from "react";
-import { Card, Table, Tabs, Tag, Typography } from "antd";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Alert, Button, Card, Space, Table, Tabs, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { REPORT_TYPES, REPORT_TYPE_LABEL } from "@/lib/report-types";
 import type { ReportType } from "@/types/reports";
+import { apiErrorMessage } from "@/lib/ui-errors";
+
+const PAGE_SIZE = 20;
 
 interface ReportRow {
   id: number;
@@ -15,32 +18,57 @@ interface ReportRow {
   createdAt: string;
 }
 
+interface ReportsResponse {
+  reports?: ReportRow[];
+  total?: number;
+  error?: string;
+}
+
 export function ReportsBrowsePage() {
   const [tab, setTab] = useState<string>("all");
   const [rows, setRows] = useState<ReportRow[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const requestSeqRef = useRef(0);
+
+  const load = useCallback(
+    async (activeTab: string, activePage: number) => {
+      const seq = ++requestSeqRef.current;
+      setLoading(true);
+      setError(null);
+      try {
+        const params = new URLSearchParams({
+          limit: String(PAGE_SIZE),
+          page: String(activePage),
+        });
+        if (activeTab !== "all") params.set("type", activeTab);
+        const res = await fetch(`/api/reports?${params.toString()}`, { cache: "no-store" });
+        const data = (await res.json().catch(() => ({}))) as ReportsResponse;
+        if (seq !== requestSeqRef.current) return;
+        if (!res.ok) {
+          throw new Error(apiErrorMessage(data.error, `加载报告失败（HTTP ${res.status}）`));
+        }
+        setRows(Array.isArray(data.reports) ? data.reports : []);
+        setTotal(typeof data.total === "number" ? data.total : 0);
+      } catch (err) {
+        if (seq !== requestSeqRef.current) return;
+        console.error("failed to load reports:", err);
+        setError(err instanceof Error ? err.message : "加载报告失败");
+      } finally {
+        if (seq === requestSeqRef.current) setLoading(false);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
-    let cancelled = false;
-    async function fetchReports() {
-      setLoading(true);
-      try {
-        const url = tab === "all"
-          ? "/api/reports?limit=100"
-          : `/api/reports?type=${tab}&limit=100`;
-        const res = await fetch(url);
-        const data = await res.json();
-        if (!cancelled) setRows(data.reports ?? []);
-      } catch (err) {
-        console.error("failed to load reports:", err);
-        if (!cancelled) setRows([]);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
-    void fetchReports();
-    return () => { cancelled = true; };
-  }, [tab]);
+    void load(tab, page);
+    return () => {
+      requestSeqRef.current += 1;
+    };
+  }, [tab, page, load]);
 
   const columns: ColumnsType<ReportRow> = [
     { title: "ID", dataIndex: "id", width: 60 },
@@ -57,7 +85,7 @@ export function ReportsBrowsePage() {
     {
       title: "完成时间",
       dataIndex: "finishedAt",
-      render: (t) => (t ? new Date(t).toLocaleString("zh-CN") : "—"),
+      render: (t) => (t ? new Date(t).toLocaleString("zh-CN", { hour12: false }) : "—"),
     },
     {
       title: "下载",
@@ -83,16 +111,56 @@ export function ReportsBrowsePage() {
   ];
 
   return (
-    <Card title={<Typography.Title level={4} style={{ margin: 0 }}>报告中心</Typography.Title>}>
+    <Card
+      title={<Typography.Title level={4} style={{ margin: 0 }}>报告中心</Typography.Title>}
+      extra={
+        <Button loading={loading} onClick={() => void load(tab, page)}>
+          刷新
+        </Button>
+      }
+    >
       <Tabs
         activeKey={tab}
-        onChange={setTab}
+        onChange={(key) => {
+          setTab(key);
+          setPage(1);
+        }}
         items={[
           { key: "all", label: "全部" },
-          ...REPORT_TYPES.map(t => ({ key: t, label: REPORT_TYPE_LABEL[t] })),
+          ...REPORT_TYPES.map((t) => ({ key: t, label: REPORT_TYPE_LABEL[t] })),
         ]}
       />
-      <Table rowKey="id" dataSource={rows} columns={columns} loading={loading} pagination={{ pageSize: 20 }} />
+      {error ? (
+        <Space style={{ marginBottom: 12 }}>
+          <Alert
+            type="error"
+            showIcon
+            message="报告列表加载失败"
+            description={error}
+            action={
+              <Button size="small" loading={loading} onClick={() => void load(tab, page)}>
+                重试
+              </Button>
+            }
+          />
+        </Space>
+      ) : null}
+      <Table
+        rowKey="id"
+        dataSource={rows}
+        columns={columns}
+        loading={loading}
+        pagination={{
+          current: page,
+          pageSize: PAGE_SIZE,
+          total,
+          showSizeChanger: false,
+          showTotal: (count) => `共 ${count} 份`,
+          onChange: (nextPage) => setPage(nextPage),
+        }}
+        scroll={{ x: 720 }}
+        locale={{ emptyText: error ? "加载失败，请重试" : "暂无已完成的报告" }}
+      />
     </Card>
   );
 }

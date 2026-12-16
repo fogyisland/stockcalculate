@@ -89,6 +89,8 @@ export function RealtimePage() {
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [addingCode, setAddingCode] = useState<string | null>(null);
+  const removingRef = useRef(false);
+  const searchSeqRef = useRef(0);
 
   const onMessage = useCallback((msg: ServerMessage) => {
     if (msg.type === "snapshot" || msg.type === "update") {
@@ -107,6 +109,33 @@ export function RealtimePage() {
     },
   });
 
+  // Merge snapshot quotes without overwriting newer WS pushes ("按 timestamp 取新").
+  const mergeSnapshot = useCallback(
+    async (targetCodes: string[]) => {
+      if (targetCodes.length === 0) return;
+      try {
+        const r = await fetch(`/api/realtime/snapshot?codes=${targetCodes.join(",")}`);
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const { quotes: snapshot } = await readJson<{ quotes?: Record<string, Quote> }>(r);
+        if (!snapshot) return;
+        setQuotes((prev) => {
+          const merged = { ...prev };
+          for (const [code, quote] of Object.entries(snapshot)) {
+            const existing = merged[code];
+            if (!existing || quote.timestamp >= existing.timestamp) {
+              merged[code] = quote;
+            }
+          }
+          return merged;
+        });
+      } catch (err) {
+        console.error("load realtime snapshot failed:", err);
+        message.warning("最新快照加载失败，等待实时推送补齐");
+      }
+    },
+    [message],
+  );
+
   // Mount: fetch watchlist + snapshot.
   useEffect(() => {
     let cancelled = false;
@@ -121,15 +150,7 @@ export function RealtimePage() {
         if (cancelled) return;
         setCodes(safeCodes);
         if (safeCodes.length > 0) {
-          try {
-            const r2 = await fetch(`/api/realtime/snapshot?codes=${safeCodes.join(",")}`);
-            if (!r2.ok) throw new Error(`HTTP ${r2.status}`);
-            const { quotes: snapshot } = await readJson<{ quotes?: Record<string, Quote> }>(r2);
-            if (!cancelled) setQuotes(snapshot ?? {});
-          } catch (err) {
-            console.error("load realtime snapshot failed:", err);
-            if (!cancelled) message.warning("最新快照加载失败，等待实时推送补齐");
-          }
+          await mergeSnapshot(safeCodes);
         }
       } catch (err) {
         console.error("load realtime watchlist failed:", err);
@@ -141,7 +162,7 @@ export function RealtimePage() {
     return () => {
       cancelled = true;
     };
-  }, [message, reloadKey]);
+  }, [mergeSnapshot, reloadKey]);
 
   // Subscribe delta: send only codes not yet known to the server. Reset the
   // tracker on every (re)connect (status transits through "connecting" again)
@@ -166,6 +187,8 @@ export function RealtimePage() {
   }, [status, codes, send]);
 
   const removeCode = useCallback(async (code: string) => {
+    if (removingRef.current) return;
+    removingRef.current = true;
     try {
       const r = await fetch(`/api/realtime/watchlist/${code}`, { method: "DELETE" });
       const payload = await readJson<{ codes?: string[]; error?: string }>(r);
@@ -177,17 +200,24 @@ export function RealtimePage() {
         delete next[code];
         return next;
       });
+      setNameFallback((prev) => {
+        if (!(code in prev)) return prev;
+        const next = { ...prev };
+        delete next[code];
+        return next;
+      });
       send({ action: "unsubscribe", codes: [code] });
       syncedRef.current.delete(code);
       message.success(`已移除 ${code}`);
     } catch (err) {
       console.error("remove watchlist code failed:", err);
       message.error(err instanceof Error ? `移除失败：${err.message}` : "移除失败");
+    } finally {
+      removingRef.current = false;
     }
   }, [message, send]);
 
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const searchSeqRef = useRef(0);
   useEffect(
     () => () => {
       if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
@@ -224,7 +254,9 @@ export function RealtimePage() {
       });
       const payload = await readJson<{ codes?: string[]; error?: string }>(r);
       if (!r.ok) throw new Error(payload.error ?? `HTTP ${r.status}`);
-      setCodes(payload.codes ?? codes);
+      const nextCodes = Array.isArray(payload.codes) ? payload.codes : codes;
+      setCodes(nextCodes);
+      void mergeSnapshot([code]);
       setNameFallback((prev) => ({ ...prev, [code]: name }));
       closeAddModal();
       message.success(`已添加 ${code} ${name}`);
@@ -244,7 +276,11 @@ export function RealtimePage() {
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const payload = await readJson<{ codes?: string[]; added?: number }>(r);
       const nextCodes = Array.isArray(payload.codes) ? payload.codes : codes;
+      const addedCodes = nextCodes.filter((c) => !codes.includes(c));
       setCodes(nextCodes);
+      if (addedCodes.length > 0) {
+        void mergeSnapshot(addedCodes);
+      }
       if ((payload.added ?? 0) === 0 && codes.length > 0) {
         message.info("默认关注股票已全部在自选股中");
       } else {
@@ -264,8 +300,9 @@ export function RealtimePage() {
     if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
     const trimmed = value.trim();
     const seq = ++searchSeqRef.current;
+    // 输入变化立即清空旧结果，避免误点与关键词不符的旧股票。
+    setHits([]);
     if (trimmed.length === 0) {
-      setHits([]);
       setSearching(false);
       return;
     }
@@ -419,7 +456,7 @@ export function RealtimePage() {
           <div className="panel-loading">
             <Spin />
           </div>
-        ) : codes.length === 0 ? (
+        ) : codes.length === 0 && listError ? null : codes.length === 0 ? (
           <div className="empty-state">
             <ThunderboltOutlined className="empty-icon" />
             <div className="empty-title">还没有添加自选股</div>
@@ -496,6 +533,7 @@ export function RealtimePage() {
           allowClear
           loading={searching}
           autoFocus
+          aria-label="搜索股票代码或名称"
         />
         <div className="stock-hit-list">
           {searching && hits.length === 0 ? (
@@ -518,7 +556,7 @@ export function RealtimePage() {
                 type="button"
                 key={hit.code}
                 className={`stock-hit${exists ? " is-added" : ""}`}
-                disabled={exists || addingCode !== null}
+                disabled={exists || addingCode !== null || searching}
                 onClick={() => void addCode(hit.code, hit.name)}
               >
                 <span className="stock-hit-main">

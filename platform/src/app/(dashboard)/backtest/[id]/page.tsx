@@ -5,6 +5,6 @@ import { BacktestDetailPage } from "./BacktestDetailPage";
 export default async function Page() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
-  if (!user.permissions.includes("report:export")) redirect("/dashboard");
+  if (!user.permissions.includes("backtest:run")) redirect("/dashboard");
   return <BacktestDetailPage />;
 }

@@ -1,15 +1,17 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Alert,
+  App,
   Button,
   Card,
   Popconfirm,
   Space,
   Tag,
   Typography,
-  message,
 } from "antd";
+import Link from "next/link";
+import { apiErrorMessage } from "@/lib/ui-errors";
 
 interface JobRow {
   id: number;
@@ -24,6 +26,9 @@ interface JobRow {
 }
 
 type Cmd = "retrain" | "backtest";
+
+const LAST_JOB_KEY = "stock.predictions.operations.lastJobId";
+const TERMINAL_STATUSES = new Set(["done", "failed"]);
 
 const CMD_LABEL: Record<Cmd, string> = {
   retrain: "重训模型",
@@ -50,27 +55,106 @@ const STATUS_COLOR: Record<string, string> = {
 };
 
 export function OperationsPage() {
+  const { message } = App.useApp();
   const [busy, setBusy] = useState<Cmd | null>(null);
   const [lastJob, setLastJob] = useState<JobRow | null>(null);
+  const [restoring, setRestoring] = useState(true);
+  const [pollDenied, setPollDenied] = useState(false);
+
+  const lastJobId = lastJob?.id ?? null;
+  const lastJobStatus = lastJob?.status ?? null;
+
+  // 挂载时恢复最近一次任务，避免刷新页面后丢失进度。
+  useEffect(() => {
+    const raw = window.localStorage.getItem(LAST_JOB_KEY);
+    const restoredId = raw ? Number(raw) : NaN;
+    if (!Number.isInteger(restoredId) || restoredId <= 0) {
+      setRestoring(false);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const r = await fetch(`/api/jobs/${restoredId}`, { cache: "no-store" });
+        const d = (await r.json().catch(() => ({}))) as { job?: JobRow; error?: string };
+        if (cancelled) return;
+        if (r.status === 403 || r.status === 401) {
+          setPollDenied(true);
+          return;
+        }
+        if (r.ok && d.job) {
+          setLastJob(d.job);
+        } else if (r.status === 404) {
+          window.localStorage.removeItem(LAST_JOB_KEY);
+        }
+      } catch (err) {
+        console.warn("restore last prediction job failed:", err);
+      } finally {
+        if (!cancelled) setRestoring(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // 轮询未结束任务的实际进度，页面隐藏时暂停。
+  useEffect(() => {
+    if (lastJobId === null || lastJobStatus === null || TERMINAL_STATUSES.has(lastJobStatus)) {
+      return;
+    }
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const r = await fetch(`/api/jobs/${lastJobId}`, { cache: "no-store" });
+        if (cancelled) return;
+        if (r.status === 403 || r.status === 401) {
+          setPollDenied(true);
+          return;
+        }
+        if (!r.ok) return;
+        const d = (await r.json()) as { job?: JobRow };
+        if (!cancelled && d.job) setLastJob(d.job);
+      } catch (err) {
+        console.warn("poll prediction job failed:", err);
+      }
+    };
+    const tick = () => {
+      if (document.visibilityState === "visible") void poll();
+    };
+    const timer = window.setInterval(tick, 3000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [lastJobId, lastJobStatus]);
 
   // POST /api/admin/predictions/{cmd} returns 201 {job: CollectionJob}
   // (NOT {output}). See task-8-report.md §T8 corrections and the route
   // comment in platform/src/app/api/admin/predictions/retrain/route.ts.
   const trigger = async (cmd: Cmd) => {
+    if (busy !== null) return;
     setBusy(cmd);
     try {
       const r = await fetch(`/api/admin/predictions/${cmd}`, { method: "POST" });
-      const d = await r.json().catch(() => ({}));
+      const d = (await r.json().catch(() => ({}))) as { job?: JobRow; error?: string };
       if (!r.ok) {
-        const errMsg = (d as { error?: string }).error ?? r.statusText;
-        message.error(`失败: ${errMsg}`);
+        message.error(`失败：${apiErrorMessage(d.error ?? r.statusText, `HTTP ${r.status}`)}`);
         return;
       }
-      const job = (d as { job: JobRow }).job;
-      setLastJob(job);
-      message.success(`已加入队列 (#${job.id})`);
+      if (!d.job) {
+        message.error("提交失败：服务端未返回任务信息");
+        return;
+      }
+      setLastJob(d.job);
+      setPollDenied(false);
+      window.localStorage.setItem(LAST_JOB_KEY, String(d.job.id));
+      message.success(`已加入队列 (#${d.job.id})`);
     } catch (e) {
-      message.error(`网络错误: ${(e as Error).message}`);
+      console.error("trigger prediction job failed:", e);
+      message.error(`网络错误：${e instanceof Error ? e.message : "请稍后重试"}`);
     } finally {
       setBusy(null);
     }
@@ -99,10 +183,11 @@ export function OperationsPage() {
                 <Popconfirm
                   title={`确认${CMD_LABEL[cmd]}?`}
                   description="任务可能耗时数分钟。"
-                  onConfirm={() => trigger(cmd)}
+                  onConfirm={() => void trigger(cmd)}
                   okText="确认"
                   cancelText="取消"
                   disabled={busy !== null}
+                  okButtonProps={{ loading: busy === cmd }}
                 >
                   <Button
                     type="primary"
@@ -126,11 +211,12 @@ export function OperationsPage() {
         </Space>
       </Card>
 
+      {restoring && !lastJob ? (
+        <Card size="small" loading title="正在恢复最近任务…" />
+      ) : null}
+
       {lastJob && (
-        <Card
-          size="small"
-          title={`最近提交的任务 (#${lastJob.id})`}
-        >
+        <Card size="small" title={`最近提交的任务 (#${lastJob.id})`}>
           <Space direction="vertical" style={{ width: "100%" }}>
             <Space wrap>
               <Tag color={STATUS_COLOR[lastJob.status] ?? "default"}>
@@ -151,9 +237,18 @@ export function OperationsPage() {
             {lastJob.error && (
               <Alert type="error" showIcon message={lastJob.error} />
             )}
+            {pollDenied ? (
+              <Alert
+                type="warning"
+                showIcon
+                message="当前账号无任务查看权限，无法自动刷新进度"
+              />
+            ) : null}
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               在
-              <a href="/jobs" target="_blank" rel="noopener">采集管理</a>
+              <Link href={`/jobs?jobId=${lastJob.id}`} target="_blank" rel="noopener">
+                采集管理
+              </Link>
               查看 stdout/stderr 与进度
             </Typography.Text>
           </Space>

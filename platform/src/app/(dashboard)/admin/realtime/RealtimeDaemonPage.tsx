@@ -124,13 +124,15 @@ export function RealtimeDaemonPage() {
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
 
   const mountedRef = useRef(true);
-  const fetchingRef = useRef(false);
+  const requestSeqRef = useRef(0);
+  const mutationEpochRef = useRef(0);
+  const mutatingRef = useRef(false);
   const formDirtyRef = useRef(false);
   const appliedKeyRef = useRef("");
 
   const load = useCallback(async (silent: boolean) => {
-    if (fetchingRef.current) return;
-    fetchingRef.current = true;
+    const seq = ++requestSeqRef.current;
+    const epoch = mutationEpochRef.current;
     if (!silent) setLoading(true);
     try {
       const res = await fetch("/api/admin/realtime-daemon", { cache: "no-store" });
@@ -139,17 +141,20 @@ export function RealtimeDaemonPage() {
         throw new Error(payload.error ?? `HTTP ${res.status}`);
       }
       if (!mountedRef.current) return;
+      if (seq !== requestSeqRef.current) return;
+      if (mutatingRef.current || epoch !== mutationEpochRef.current) return;
       setStatus(payload.status);
       setLastUpdatedAt(Date.now());
       setError(null);
     } catch (err) {
       console.error("load realtime daemon status failed:", err);
-      if (mountedRef.current) {
+      if (mountedRef.current && seq === requestSeqRef.current) {
         setError(err instanceof Error ? err.message : "加载守护进程状态失败");
       }
     } finally {
-      fetchingRef.current = false;
-      if (mountedRef.current && !silent) setLoading(false);
+      if (mountedRef.current && !silent && seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -179,6 +184,11 @@ export function RealtimeDaemonPage() {
   }, [status, form]);
 
   async function saveConfig(values: RealtimeDaemonConfig) {
+    if (saving || actionLoading !== null) return;
+    // 保存期间放弃进行中的轮询结果，避免旧配置覆盖刚保存的新配置。
+    mutatingRef.current = true;
+    mutationEpochRef.current += 1;
+    requestSeqRef.current += 1;
     setSaving(true);
     try {
       const res = await fetch("/api/admin/realtime-daemon", {
@@ -194,16 +204,22 @@ export function RealtimeDaemonPage() {
       appliedKeyRef.current = configKey(payload.status.config);
       form.setFieldsValue(payload.status.config);
       setStatus(payload.status);
+      setError(null);
       message.success("守护进程配置已保存");
     } catch (err) {
       console.error("save realtime daemon config failed:", err);
       message.error(err instanceof Error ? err.message : "保存配置失败");
     } finally {
+      mutatingRef.current = false;
       setSaving(false);
     }
   }
 
   async function runAction(action: DaemonAction) {
+    if (saving || actionLoading !== null) return;
+    mutatingRef.current = true;
+    mutationEpochRef.current += 1;
+    requestSeqRef.current += 1;
     setActionLoading(action);
     try {
       const res = await fetch("/api/admin/realtime-daemon", {
@@ -216,6 +232,7 @@ export function RealtimeDaemonPage() {
         throw new Error(payload.error ?? `HTTP ${res.status}`);
       }
       setStatus(payload.status);
+      setError(null);
       if (formDirtyRef.current) {
         // Keep unsaved edits, but reflect the server-side enabled toggle.
         form.setFieldValue("enabled", payload.status.config.enabled);
@@ -231,6 +248,7 @@ export function RealtimeDaemonPage() {
       console.error(`realtime daemon action ${action} failed:`, err);
       message.error(err instanceof Error ? err.message : "操作失败");
     } finally {
+      mutatingRef.current = false;
       setActionLoading(null);
     }
   }
@@ -265,18 +283,19 @@ export function RealtimeDaemonPage() {
             icon={<ReloadOutlined />}
             onClick={() => void load(false)}
             loading={loading}
+            disabled={saving || actionLoading !== null}
           >
             刷新
           </Button>
           <Popconfirm
             title="确定重启守护进程？"
             onConfirm={() => void runAction("restart")}
-            disabled={!status || actionLoading !== null}
+            disabled={!status || actionLoading !== null || saving}
           >
             <Button
               icon={<SyncOutlined />}
               loading={actionLoading === "restart"}
-              disabled={!status}
+              disabled={!status || saving || (actionLoading !== null && actionLoading !== "restart")}
             >
               重启
             </Button>
@@ -285,12 +304,13 @@ export function RealtimeDaemonPage() {
             <Popconfirm
               title="停止后后台将保存为停用状态，确定停止？"
               onConfirm={() => void runAction("stop")}
-              disabled={actionLoading !== null}
+              disabled={actionLoading !== null || saving}
             >
               <Button
                 danger
                 icon={<PauseCircleOutlined />}
                 loading={actionLoading === "stop"}
+                disabled={saving || (actionLoading !== null && actionLoading !== "stop")}
               >
                 停止
               </Button>
@@ -300,7 +320,7 @@ export function RealtimeDaemonPage() {
               type="primary"
               icon={<PlayCircleOutlined />}
               loading={actionLoading === "start"}
-              disabled={!status}
+              disabled={!status || saving || (actionLoading !== null && actionLoading !== "start")}
               onClick={() => void runAction("start")}
             >
               启动
@@ -324,11 +344,13 @@ export function RealtimeDaemonPage() {
       ) : null}
 
       {!status ? (
-        <section className="panel">
-          <div className="panel-loading">
-            {loading ? "正在读取守护进程状态…" : "暂无守护进程状态"}
-          </div>
-        </section>
+        error ? null : (
+          <section className="panel">
+            <div className="panel-loading">
+              {loading ? "正在读取守护进程状态…" : "暂无守护进程状态"}
+            </div>
+          </section>
+        )
       ) : (
         <>
           <Alert
@@ -463,12 +485,17 @@ export function RealtimeDaemonPage() {
                   />
                 </Form.Item>
                 <Space wrap>
-                  <Button type="primary" htmlType="submit" loading={saving}>
+                  <Button
+                    type="primary"
+                    htmlType="submit"
+                    loading={saving}
+                    disabled={actionLoading !== null}
+                  >
                     保存配置
                   </Button>
                   <Button
                     htmlType="button"
-                    disabled={saving}
+                    disabled={saving || actionLoading !== null}
                     onClick={() => {
                       formDirtyRef.current = false;
                       appliedKeyRef.current = configKey(status.config);
