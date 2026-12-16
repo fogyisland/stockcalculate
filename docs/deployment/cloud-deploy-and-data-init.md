@@ -1,0 +1,204 @@
+# 云端部署与数据初始化指南
+
+> 适用版本：`ffef7bf`（`feat(admin): database initialization page and idempotent data seed`）
+> 适用范围：将本平台部署到云服务器后，通过后台「数据初始化」页面把业务数据与文件产物幂等写入 MySQL。
+
+---
+
+## 1. 本次新增内容
+
+| 类型 | 路径 | 说明 |
+|---|---|---|
+| 页面 | `platform/src/app/(dashboard)/admin/init/page.tsx` | 服务端入口，校验 `report:config`，无权限跳转 `/dashboard` |
+| 页面 | `platform/src/app/(dashboard)/admin/init/InitPage.tsx` | 客户端界面：表状态、源统计、步骤说明、执行结果、执行进度 |
+| 接口 | `platform/src/app/api/admin/init/route.ts` | `GET` 状态、`POST` 执行，均需 `report:config` |
+| 核心逻辑 | `platform/src/lib/init-seed.ts` | 编排、并发锁、步骤元数据、进度与最近一次执行结果 |
+| 核心逻辑 | `platform/src/lib/init-seed-steps.ts` | 7 个幂等 seed 步骤 |
+| 核心逻辑 | `platform/src/lib/init-seed-sources.ts` | 扫描 `data/` 与模型/回测产物，DuckDB 计算股票池 |
+| 核心逻辑 | `platform/src/lib/init-seed-snapshots.ts` | 读取并导入 `platform/prisma/seed-snapshots/*.json.gz` |
+| 核心逻辑 | `platform/src/lib/init-seed-catalog.ts` | 内嵌 RBAC 与 39 个因子定义 |
+| 核心逻辑 | `platform/src/lib/init-seed-calc.ts` | 纯函数（指标复刻、日期/代码归一化等） |
+| 核心逻辑 | `platform/src/lib/init-seed-types.ts` | 前后端共享类型 |
+| 测试 | `platform/src/lib/__tests__/init-seed-calc.smoke.ts` | 纯函数冒烟测试（已接入 `npm test`） |
+| 数据 | `platform/prisma/seed-snapshots/*.json.gz` | 4 个采集数据快照（公告/监管/情绪/因子值） |
+| 工具 | `scripts/export_seed_snapshots.py` | 从当前 MySQL 重新导出快照 |
+
+菜单入口：`管理配置 → 数据初始化`（`DashboardShell.tsx` 的 `MENU_GROUPS` 与 `PAGE_TITLES` 已更新）。
+
+---
+
+## 2. 文件大小
+
+### 2.1 新增代码与快照（不含依赖、不含构建产物）
+
+| 文件 | 大小 (B) |
+|---|---|
+| `platform/src/lib/init-seed-steps.ts` | 21,760 |
+| `platform/src/app/(dashboard)/admin/init/InitPage.tsx` | 14,987 |
+| `platform/src/lib/init-seed-sources.ts` | 13,108 |
+| `platform/src/lib/init-seed.ts` | 12,883 |
+| `platform/src/lib/init-seed-snapshots.ts` | 10,791 |
+| `platform/src/lib/init-seed-catalog.ts` | 7,975 |
+| `platform/src/lib/init-seed-calc.ts` | 7,643 |
+| `platform/src/lib/__tests__/init-seed-calc.smoke.ts` | 4,268 |
+| `scripts/export_seed_snapshots.py` | 2,914 |
+| `platform/src/lib/init-seed-types.ts` | 2,162 |
+| `platform/src/app/api/admin/init/route.ts` | 975 |
+| `platform/src/app/(dashboard)/admin/init/page.tsx` | 381 |
+| `platform/prisma/seed-snapshots/`（4 个 `.json.gz`） | 148,365 |
+| **合计** | **≈ 242 KB** |
+
+### 2.2 决定"种子是否完整"的数据文件（通常已在云端）
+
+| 数据 | 体积 | 用途 | 缺失后果 |
+|---|---|---|---|
+| `data/daily/`（4,599 个 parquet） | 1.18 GiB | 股票池 Top 1000 | 股票池步骤显示"无源"并跳过 |
+| `data/factor_models/`（`.cbm` + `_metrics.json`） | 4.0 MB | 模型产物登记 | 模型步骤跳过 |
+| `data/factors/backtest/bt_*` | 0.4 MB | 35 条回测结果 | 回测步骤跳过 |
+| `data/stock_list.csv` | 0.34 MB | 股票名称 | 名称列写空字符串 |
+| `data/derived/` | — | 选股快照缓存 | 由平台自动重建 |
+
+依赖未发生变化（`package.json` 仅新增一行测试脚本），**无需安装新依赖**。
+
+---
+
+## 3. 部署步骤
+
+```bash
+cd /path/to/Stock
+git pull                                   # 拉取到 ffef7bf 或更新版本
+
+cd platform
+npm ci                                     # 依赖未变，可跳过
+npx prisma migrate deploy                   # 本次 schema 无变更；全新库必须执行以建 21 张表
+
+npx next build                             # 见下方"坑 1"
+npm start                                  # tsx server.ts --prod，监听 9001
+```
+
+若云端不使用 git，而是 rsync/scp 同步文件，请同步第 1 节列出的全部路径，并额外同步两个被修改的文件：
+
+- `platform/package.json`（`test` 脚本新增 `init-seed-calc.smoke.ts`）
+- `platform/src/app/(dashboard)/DashboardShell.tsx`（菜单与页面标题）
+
+### 坑 1：`npm run build` 会跑 Python 测试
+
+`platform/package.json` 中 `prebuild = npm run validate`，而 `validate` 包含
+`python ../scripts/realtime_protocol_test.py` 与 `python ../scripts/net_proxy_test.py`。
+**云端若没有 Python，构建会失败。**二选一：
+
+- 先安装 Python 3.10+ 与 `scripts/requirements.txt` 依赖；或
+- 直接用 `npx next build` 绕过 prebuild（服务器端只负责构建与启动，不做质量校验）。
+
+### 坑 2：数据目录的相对位置
+
+初始化代码用 `path.resolve(process.cwd(), "..")` 定位仓库根，因此：
+
+- 必须在 `platform/` 目录下启动服务（`npm start` 的默认行为）；
+- `data/` 必须位于 `platform/` 的**上一级**。
+
+否则股票池 / 模型 / 回测三个步骤会显示"无源"并跳过（页面 warnings 会明确说明）。
+
+### 坑 3：数据库连接与账号
+
+- `platform/.env` 中 `DATABASE_URL` 需指向云端 MySQL（示例：`mysql://user:pass@127.0.0.1:3306/stock_platform`）。
+- 初始化页面需要 `report:config` 权限才能访问；RBAC 步骤会自动补齐 `admin` / `viewer` 账号的角色与权限关联，**但不会修改已有账号密码**。若云端 admin 账号密码与本地不同，请用云端实际密码登录。
+
+---
+
+## 4. 执行初始化
+
+1. 浏览器打开 `http://<云端IP>:9001/`，用 admin 登录。
+2. 进入 **管理配置 → 数据初始化**（`/admin/init`）。
+3. 页面确认三块信息：
+   - 顶部指标卡：数据表数量、数据库总行数、可初始化步骤数、种子快照行数、日线 parquet 数等；
+   - 「初始化步骤」表：每一步的说明、数据来源、预计数量、可用性；
+   - 「数据库表状态」表：20 张业务表的当前行数与是否可初始化。
+4. 点击右上角 **开始初始化** → 二次确认（Popconfirm）→ 执行。
+5. 执行期间页面显示当前步骤与进度条（每 1.5 秒轮询一次 `GET /api/admin/init`）。
+6. 完成后在「最近一次执行」表查看每步的 新增 / 更新 / 跳过 / 合计 / 耗时 / 说明。
+
+### 7 个步骤与幂等策略
+
+| # | 步骤 | 来源 | 幂等策略 |
+|---|---|---|---|
+| 1 | 账号与权限（RBAC） | `platform/prisma/seed.ts`（内嵌） | 权限/角色 upsert；账号仅在缺失时创建，**不改密码**；补齐缺失的角色权限与用户角色关联 |
+| 2 | 因子目录 | `seed_factor_catalog.py`（内嵌 39 条） | 已存在则仅更新定义字段，保留 `enabled` 开关与 `createdAt` |
+| 3 | 模型产物 | `data/factor_models/*_metrics.json` | 按版本 upsert；最新版本置 `isActive=1` |
+| 4 | 股票池（Top 1000） | `data/daily/*.parquet` + `data/stock_list.csv` | DuckDB 复刻 `universe.py` 口径；按 `(weekStart, code)` upsert |
+| 5 | 回测结果 | `data/factors/backtest/bt_*/*.parquet` | 按 `runId = <目录>_<策略>` upsert；指标复刻 `backtest.py::_metrics` |
+| 6 | 因子定时任务 | `platform/src/lib/factor-jobs.ts` | 调用 `ensureFactorCrons()`，8 条 Cron 已存在即跳过 |
+| 7 | 采集数据快照 | `platform/prisma/seed-snapshots/*.json.gz` | `skipDuplicates` 仅补齐缺失行，已有行不覆盖 |
+
+### 耗时与并发
+
+- 单轮约 **30 秒**（股票池扫描 1.18 GiB parquet 约 20–25 秒；4 vCPU / 8 GB 机型可接受）。
+- 执行期间并发再次触发：第二个请求返回 `409 already running`（前端提示"操作冲突，请刷新后重试"）。
+- 重复执行：所有步骤 `新增=0`，仅"跳过"计数增长，数据库内容不变（本地已验证两轮）。
+
+---
+
+## 5. 执行后校验
+
+```bash
+# 1) 进程存活
+curl -s http://127.0.0.1:9001/healthz
+
+# 2) 登录并取 Cookie
+curl -s -c /tmp/sp_cookie.txt -X POST http://127.0.0.1:9001/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"<云端密码>"}'
+
+# 3) 查看各表行数与步骤可用性
+curl -s -b /tmp/sp_cookie.txt http://127.0.0.1:9001/api/admin/init
+
+# 4) 手工触发一次（幂等，可安全重跑）
+curl -s -b /tmp/sp_cookie.txt -X POST http://127.0.0.1:9001/api/admin/init
+```
+
+全新数据库执行一次后的期望值：
+
+| 表 | 期望行数 |
+|---|---|
+| `permission` | 10 |
+| `role` | 3 |
+| `rolepermission` | 18 |
+| `user` | 2（admin / viewer） |
+| `userrole` | 2 |
+| `factorcatalog` | 39 |
+| `modelartifact` | 1（最新版本 `isActive=1`） |
+| `stockuniverse` | 1000（当前周起始的 Monday） |
+| `backtestrun` | 35（7 个有效回测目录 × 5 个策略） |
+| `collectionjob` | ≥ 8（8 条因子 Cron + 历史任务） |
+| `announcement` | 2818 |
+| `regulatoryevent` | 1472 |
+| `marketsentimentdaily` | 1 |
+| `dailyfactor` | 100 |
+
+页面与接口的权限校验：`viewer` 访问 `/api/admin/init` 返回 `403`，访问 `/admin/init` 会被重定向到 `/dashboard`。
+
+---
+
+## 6. 运维要点
+
+### 更新种子快照
+
+业务库采集到新数据后，在**有完整数据的那台机器**（本地或云端）执行：
+
+```bash
+python scripts/export_seed_snapshots.py
+```
+
+输出到 `platform/prisma/seed-snapshots/*.json.gz`（公告 2,818 · 监管 1,472 · 情绪 1 · 因子值 100 → 合计 4,391 行，压缩后约 145 KB），提交并同步到目标机后再执行一次初始化即可补齐。
+
+### 定时任务不重复
+
+`ensureFactorCrons()` 以 `(cron, pipelineCmd)` 为键，对 `pending` / `running` 状态的行去重；调度器在任务执行后会写入下一次触发时间的继任行，因此 `collectionjob` 随运行时间增长属正常现象，初始化不会造成重复。
+
+### 回滚
+
+初始化只做插入与更新，不做删除。若需回退单个表，删除对应记录并把 `modelartifact.isActive` 恢复为原值即可；`factorcatalog` / `stockuniverse` 等只读型数据可直接重新执行初始化覆盖。
+
+### 不在初始化范围内的表
+
+`session`、`collectionlog`、`userwatchlist` 属运行态或用户自维护数据；`prediction`、`factoranalysisrun`、`gubapost` 当前 `data/` 下没有对应产物（源库也为空），这四类在页面上标注为「不初始化 / 暂无可 Seed 源」，执行时自动跳过，不视为错误。
