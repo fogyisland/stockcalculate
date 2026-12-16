@@ -5,6 +5,31 @@
 
 ---
 
+## 0. 生成部署包（Up/）
+
+```bash
+python scripts/package_up.py            # 生成 Up/ 部署包（默认先跑质量门禁）
+python scripts/package_up.py --include-daily   # 额外把 data/daily 打进包里（+1.2 GiB）
+```
+
+脚本会**先在本地跑完质量门禁**（`npm run lint` → `npx tsc --noEmit` → `npm test`，
+任一步失败即中止、不生成部署包），再整理出 `Up/`：
+
+| 路径 | 内容 | 体积 |
+|---|---|---|
+| `Up/platform/` | 平台源码（不含 `node_modules` / `.next` / `.env`） | 1.3 MB |
+| `Up/scripts/` | Python 因子流水线 + 报告字体 `NotoSansSC-Regular.ttf` | 18.2 MB |
+| `Up/docs/` | 本文档副本 `cloud-deploy-and-data-init.md` | 10 KB |
+| `Up/data/` | `stock_list.csv` + `factor_models/` + `factors/backtest/` | 4.8 MB |
+| `Up/sync-data.sh` / `.ps1` | 单独同步 `data/daily`（1.2 GiB，未随包携带） | < 1 KB |
+| `Up/README.md` / `MANIFEST.txt` | 包说明与逐文件体积清单 | ~26 KB |
+| 合计 | 349 个文件 | **≈ 23.4 MB** |
+
+`Up/` 是**生成产物**（已写入 `.gitignore`，不入 Git），用 rsync/scp 把整个目录推到服务器即可；
+服务器只负责构建与启动，不跑 lint / tsc / test。
+
+---
+
 ## 1. 本次新增内容
 
 | 类型 | 路径 | 说明 |

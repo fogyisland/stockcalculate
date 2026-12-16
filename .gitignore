@@ -5,6 +5,9 @@ __pycache__/
 # 本地数据资产（大体量 parquet / 进度 / 日志，不入 Git）
 data/
 
+# 云端部署包（由 scripts/package_up.py 生成，不入 Git）
+Up/
+
 # 本地会话 cookie 与密钥
 platform/cookies-*.txt
 platform/.env

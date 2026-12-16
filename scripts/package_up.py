@@ -1,0 +1,360 @@
+"""Package the deployment bundle into ``Up/``.
+
+The bundle is what gets synced to the cloud server; the server only builds and
+runs it (no lint / no type-check / no tests there). Quality verification is a
+*local* responsibility, so this script runs the platform quality gate before
+anything is written to the bundle — per the project rule "生成部署包" and
+"通过验证" must be the same action.
+
+What lands in the bundle
+------------------------
+    Up/platform/              platform source (no node_modules / .next / .env)
+    Up/scripts/               python factor pipeline + report fonts
+    Up/docs/                  cloud deployment & data initialization guide
+    Up/data/stock_list.csv    stock name table
+    Up/data/factor_models/    model artefacts + metrics sidecars
+    Up/data/factors/backtest/ backtest detail/trade parquet files
+    Up/sync-data.sh|.ps1      helpers to push data/daily (1.2 GiB, not bundled)
+    Up/README.md              bundle overview + deploy steps
+    Up/MANIFEST.txt           file inventory with sizes
+
+Usage
+-----
+    python scripts/package_up.py                 # validate + package
+    python scripts/package_up.py --skip-validate # package only (not allowed on release)
+    python scripts/package_up.py --include-daily # also bundle data/daily (huge)
+"""
+from __future__ import annotations
+
+import argparse
+import shutil
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_OUTPUT = REPO_ROOT / "Up"
+
+PLATFORM_IGNORE = [
+    "node_modules",
+    ".next",
+    ".eslintcache",
+    "tsconfig.tsbuildinfo",
+    "cookies-*.txt",
+    ".env",
+    ".env.local",
+    "__pycache__",
+    "*.pyc",
+]
+SCRIPTS_IGNORE = ["__pycache__", "*.pyc"]
+ROOT_PY_IGNORE = ["__pycache__", "*.pyc"]
+
+# Data assets that are small enough to ship inside the bundle.
+BUNDLED_DATA_FILES = [Path("data") / "stock_list.csv"]
+BUNDLED_DATA_DIRS = [
+    Path("data") / "factor_models",
+    Path("data") / "factors" / "backtest",
+]
+
+# Data assets that are too large for the bundle; synced separately.
+EXTERNAL_DATA_DIRS = [Path("data") / "daily"]
+
+
+def human_size(num_bytes: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if abs(num_bytes) < 1024 or unit == "GB":
+            return f"{num_bytes:.1f} {unit}"
+        num_bytes /= 1024
+    return f"{num_bytes:.1f} GB"
+
+
+def run_quality_gate() -> None:
+    """Run lint + type-check + unit tests in platform/ before packaging."""
+    platform = REPO_ROOT / "platform"
+    npm = shutil.which("npm") or shutil.which("npm.cmd")
+    if not npm:
+        raise SystemExit("[package_up] 未找到 npm，无法执行质量门禁")
+    npx = shutil.which("npx") or shutil.which("npx.cmd")
+    if not npx:
+        raise SystemExit("[package_up] 未找到 npx，无法执行类型检查")
+
+    steps: list[list[str]] = [
+        [npm, "run", "lint"],
+        [npx, "tsc", "--noEmit"],
+        [npm, "test"],
+    ]
+    for command in steps:
+        print(f"\n[package_up] $ {' '.join(command)}  (cwd=platform)")
+        result = subprocess.run(command, cwd=platform, check=False)
+        if result.returncode != 0:
+            raise SystemExit(
+                f"[package_up] 质量门禁失败：{' '.join(command)} "
+                f"(exit {result.returncode})，禁止生成部署包"
+            )
+    print("[package_up] 质量门禁通过（lint + tsc + test）")
+
+
+def git_commit() -> str:
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return "unknown"
+    commit = result.stdout.strip()
+    return commit or "unknown"
+
+
+def copy_tree(src: Path, dst: Path, ignore: list[str]) -> None:
+    if not src.exists():
+        print(f"[package_up] 跳过缺失目录：{src.relative_to(REPO_ROOT)}")
+        return
+    shutil.copytree(src, dst, ignore=shutil.ignore_patterns(*ignore), dirs_exist_ok=True)
+
+
+def copy_file(src: Path, dst: Path) -> bool:
+    if not src.exists():
+        print(f"[package_up] 跳过缺失文件：{src.relative_to(REPO_ROOT)}")
+        return False
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+    return True
+
+
+def collect_files(root: Path) -> list[Path]:
+    return sorted(p for p in root.rglob("*") if p.is_file())
+
+
+def write_readme(output: Path, commit: str, file_count: int, size_bytes: int) -> None:
+    daily_rel = "data/daily"
+    readme = f"""# 云端部署包（Up/）
+
+由 `python scripts/package_up.py` 生成，用于同步到云服务器。
+生成时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}　代码版本：`{commit}`
+包内文件：{file_count} 个，合计 {human_size(size_bytes)}
+
+## 1. 包内容
+
+```
+Up/
+├── platform/               平台源码（不含 node_modules / .next / .env）
+│   ├── src/                Next.js 页面与 API（含新增 /admin/init 数据初始化）
+│   ├── prisma/             schema + migrations + seed 快照（*.json.gz）
+│   ├── server.ts           统一入口（9001：页面 + API + /realtime/ws + /healthz）
+│   └── package.json        依赖与脚本（新增 init-seed-calc 冒烟测试）
+├── scripts/                Python 因子流水线与报告字体（NotoSansSC-Regular.ttf）
+├── docs/                   cloud-deploy-and-data-init.md（部署与初始化指南）
+├── data/                   已随包携带的数据资产
+│   ├── stock_list.csv      股票名称表
+│   ├── factor_models/      模型产物与 metrics sidecar
+│   └── factors/backtest/   回测明细与成交 parquet
+├── sync-data.sh / .ps1    单独同步 data/daily（1.2 GiB）的脚本
+├── README.md               本文件
+└── MANIFEST.txt            文件清单与体积
+```
+
+## 2. 部署步骤（服务器只构建与运行，不做校验）
+
+```bash
+cd Up/platform
+npm ci                      # 依赖未变，已装过可跳过
+npx prisma migrate deploy   # 全新库必须执行；已有库 schema 未变可跳过
+npx next build              # 注意：不要用 npm run build（prebuild 需要 Python）
+npm start                   # 监听 9001
+```
+
+> `npm run build` 的 prebuild 会执行 `npm run validate`，其中包含两个 Python
+> 测试；服务器没有 Python 时请改用 `npx next build`。
+
+## 3. 同步 {daily_rel}（体积大，未随包携带）
+
+```bash
+# Linux / macOS（rsync）
+bash sync-data.sh user@cloud-host /opt/stock/data
+
+# Windows（PowerShell，scp）
+powershell -ExecutionPolicy Bypass -File sync-data.ps1 user@cloud-host C:\\opt\\stock\\data
+```
+
+`{daily_rel}` 是日线 parquet（股票池 Top 1000 的唯一来源）。
+未同步时，初始化页面会把「股票池」步骤标记为「无源」并跳过，其余步骤不受影响。
+
+## 4. 执行数据初始化
+
+1. 浏览器访问 `http://<云端IP>:9001/`，用 admin 登录；
+2. 进入 **管理配置 → 数据初始化**（`/admin/init`）；
+3. 检查「数据库表状态」与「初始化步骤」，点击 **开始初始化** → 确认；
+4. 执行约 30 秒（股票池扫描日线 parquet 约 20–25 秒）；
+5. 「最近一次执行」表可查看每步的新增 / 更新 / 跳过 / 耗时；重复执行为幂等操作。
+
+详细步骤、校验命令与期望行数见 `docs/cloud-deploy-and-data-init.md`。
+
+## 5. 注意事项
+
+- `platform/.env` 未随包携带，请在服务器上自行创建（至少包含 `DATABASE_URL`）；
+- 初始化不会覆盖已有账号密码与已有业务数据；
+- `session` / `collectionlog` / `userwatchlist` 属运行态数据，`prediction` /
+  `factoranalysisrun` / `gubaPost` 当前无种子源，这 6 类不会初始化。
+"""
+    (output / "README.md").write_text(readme, encoding="utf-8")
+
+
+def write_sync_scripts(output: Path) -> None:
+    sh = """#!/usr/bin/env bash
+# Push the daily parquet store (not bundled in Up/) to the cloud host.
+# Usage: bash sync-data.sh <user@host> <remote-root>
+set -euo pipefail
+
+REMOTE="${1:?usage: sync-data.sh <user@host> <remote-root>}"
+LOCAL_ROOT="$(cd "$(dirname "$0")" && pwd)"
+SOURCE="${LOCAL_ROOT}/../data/daily"
+
+if [ ! -d "$SOURCE" ]; then
+  echo "source directory not found: $SOURCE" >&2
+  exit 1
+fi
+
+echo "syncing $SOURCE -> $REMOTE/data/daily"
+mkdir -p "$REMOTE/data"
+rsync -av --info=progress2 --partial "$SOURCE/" "$REMOTE/data/daily/"
+echo "done"
+"""
+    ps1 = """<#
+.SYNOPSIS
+    Push the daily parquet store (not bundled in Up/) to the cloud host.
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File sync-data.ps1 user@cloud-host C:\\opt\\stock\\data
+#>
+param(
+    [Parameter(Mandatory = $true)][string]$Remote,
+    [Parameter(Mandatory = $true)][string]$RemoteDataRoot
+)
+
+$ErrorActionPreference = "Stop"
+$bundleRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+$source = Join-Path (Split-Path -Parent $bundleRoot) "data\\daily"
+
+if (-not (Test-Path $source)) {
+    throw "source directory not found: $source"
+}
+
+$target = "$RemoteDataRoot/data/daily"
+Write-Host "syncing $source -> $target"
+scp -r "$source\*" "${Remote}:$target"
+Write-Host "done"
+"""
+    (output / "sync-data.sh").write_text(sh, encoding="utf-8")
+    (output / "sync-data.ps1").write_text(ps1, encoding="utf-8")
+
+
+def write_manifest(output: Path, commit: str) -> None:
+    lines = [
+        "A 股数据平台 · 云端部署包清单",
+        f"generated_at: {datetime.now().isoformat(timespec='seconds')}",
+        f"git_commit: {commit}",
+        "",
+        f"{'size_bytes':>12}  path",
+        "-" * 72,
+    ]
+    total = 0
+    for path in collect_files(output):
+        if path.name == "MANIFEST.txt":
+            continue
+        size = path.stat().st_size
+        total += size
+        lines.append(f"{size:>12}  {path.relative_to(output).as_posix()}")
+    lines.append("-" * 72)
+    lines.append(f"{total:>12}  TOTAL")
+    lines.append("")
+    lines.append("未包含：data/daily（1.2 GiB，使用 sync-data.sh / sync-data.ps1 单独同步）")
+    (output / "MANIFEST.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Package the Up/ deployment bundle")
+    parser.add_argument(
+        "--output",
+        default=str(DEFAULT_OUTPUT),
+        help="bundle output directory (default: <repo>/Up)",
+    )
+    parser.add_argument(
+        "--skip-validate",
+        action="store_true",
+        help="skip the local quality gate (development only)",
+    )
+    parser.add_argument(
+        "--include-daily",
+        action="store_true",
+        help="also copy data/daily into the bundle (adds ~1.2 GiB)",
+    )
+    args = parser.parse_args()
+
+    output = Path(args.output).resolve()
+
+    if not args.skip_validate:
+        run_quality_gate()
+    else:
+        print("[package_up] 已跳过质量门禁（--skip-validate），仅用于本地调试")
+
+    if output.exists():
+        print(f"[package_up] 清空旧包 {output}")
+        shutil.rmtree(output)
+    output.mkdir(parents=True, exist_ok=True)
+
+    copy_tree(REPO_ROOT / "platform", output / "platform", PLATFORM_IGNORE)
+    copy_tree(REPO_ROOT / "scripts", output / "scripts", SCRIPTS_IGNORE)
+    for root_py in sorted(REPO_ROOT.glob("*.py")):
+        if any(root_py.match(pattern) for pattern in ROOT_PY_IGNORE):
+            continue
+        copy_file(root_py, output / root_py.name)
+
+    copy_file(
+        REPO_ROOT / "docs" / "deployment" / "cloud-deploy-and-data-init.md",
+        output / "docs" / "cloud-deploy-and-data-init.md",
+    )
+
+    for relative in BUNDLED_DATA_FILES:
+        copy_file(REPO_ROOT / relative, output / relative)
+    for relative in BUNDLED_DATA_DIRS:
+        copy_tree(REPO_ROOT / relative, output / relative, ["__pycache__", "*.pyc"])
+
+    if args.include_daily:
+        for relative in EXTERNAL_DATA_DIRS:
+            copy_tree(REPO_ROOT / relative, output / relative, ["__pycache__", "*.pyc"])
+    else:
+        for relative in EXTERNAL_DATA_DIRS:
+            placeholder = output / relative / "README.md"
+            placeholder.parent.mkdir(parents=True, exist_ok=True)
+            placeholder.write_text(
+                "# 该目录未随部署包携带\n\n"
+                "日线 parquet 体积约 1.2 GiB，请使用部署包根目录下的\n"
+                "`sync-data.sh` / `sync-data.ps1` 单独同步到服务器。\n\n"
+                "未同步时，初始化页面的「股票池（Top 1000）」步骤会被标记为\n"
+                "「无源」并跳过，其余步骤不受影响。\n",
+                encoding="utf-8",
+            )
+
+    write_sync_scripts(output)
+
+    commit = git_commit()
+    files = collect_files(output)
+    total = sum(path.stat().st_size for path in files)
+    write_readme(output, commit, len(files), total)
+    write_manifest(output, commit)
+
+    files = collect_files(output)
+    total = sum(path.stat().st_size for path in files)
+    print(
+        f"\n[package_up] 部署包已生成：{output} "
+        f"（{len(files)} 个文件，{human_size(total)}，commit {commit}）"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
