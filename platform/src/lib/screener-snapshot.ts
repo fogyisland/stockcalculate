@@ -35,6 +35,9 @@ export const SNAPSHOT_TTL_MS = 15 * 60 * 1000;
 /** Minimum gap between automatic retries after a failed build. */
 const RETRY_BACKOFF_MS = 60 * 1000;
 const DEFAULT_BUILDER_THREADS = 4;
+/** Same shape as DataService's main-connection limit; kept local to avoid a
+ *  circular import (data-service imports this module). */
+const MEMORY_LIMIT_RE = /^\d+(\.\d+)?\s*(B|KB|MB|GB|TB)$/i;
 
 export interface ScreenerSnapshotMeta {
   /** Parquet file name inside `data/derived/` (validated against SNAPSHOT_FILE_RE). */
@@ -324,6 +327,12 @@ async function buildSnapshot(): Promise<ScreenerSnapshotMeta> {
     try {
       const threads = resolveBuilderThreads();
       await conn.run(`SET threads = ${threads}`);
+      // Apply the same memory cap as the main connection so a background build
+      // can't exhaust RAM on small instances (it scans the full 1.2 GB glob).
+      const memoryLimit = process.env.DUCKDB_MEMORY_LIMIT?.trim();
+      if (memoryLimit && MEMORY_LIMIT_RE.test(memoryLimit)) {
+        await conn.run(`SET memory_limit = '${memoryLimit}'`);
+      }
       await conn.run(
         `COPY (${buildSnapshotSql(dailyGlob)}) TO '${sqlPath(parquetPath)}' (FORMAT PARQUET)`,
       );

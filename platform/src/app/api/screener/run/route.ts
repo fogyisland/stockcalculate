@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dataService, type ScreenFilter, type SortSpec } from "@/lib/data-service";
 import { requirePermission } from "@/lib/auth";
+import { ApiError } from "@/lib/api-error";
 
 export const runtime = "nodejs";
 
@@ -67,6 +68,11 @@ function parseFilter(raw: unknown): ScreenFilter {
     if (!Array.isArray(f.industries) || f.industries.some(i => typeof i !== "string")) {
       throw new BadRequest("invalid industries");
     }
+    // Bound the IN-list so a crafted request can't inflate the SQL with tens of
+    // thousands of placeholders (CPU/memory amplification on the shared conn).
+    if (f.industries.length > 200) {
+      throw new BadRequest("invalid industries: too many (max 200)");
+    }
     if (f.industries.length > 0) out.industries = f.industries as string[];
   }
   if (f.status !== undefined && f.status !== null) {
@@ -126,7 +132,16 @@ function parseInt1(value: unknown, fallback: number, min: number, max: number, n
 }
 
 export async function POST(req: NextRequest) {
-  await requirePermission("screener:run");
+  try {
+    await requirePermission("screener:run");
+  } catch (e) {
+    // Map auth failures to their real status; otherwise an expired/forged
+    // session or a missing permission surfaces as an unhandled 500.
+    if (e instanceof ApiError) {
+      return NextResponse.json({ error: e.message, code: e.code }, { status: e.status });
+    }
+    throw e;
+  }
 
   let filter: ScreenFilter;
   let sort: SortSpec;
@@ -139,7 +154,10 @@ export async function POST(req: NextRequest) {
     }
     filter = parseFilter(body.filter);
     sort = parseSort(body.sort);
-    page = parseInt1(body.page, 1, 1, Number.MAX_SAFE_INTEGER, "page");
+    // Cap page well below MAX_SAFE_INTEGER: offset = (page-1)*pageSize must stay
+    // an exact integer, otherwise the DOUBLE->BIGINT bind overflows to a negative
+    // value and DuckDB rejects it ("LIMIT/OFFSET cannot be negative") as a 500.
+    page = parseInt1(body.page, 1, 1, 100000, "page");
     pageSize = parseInt1(body.pageSize, 20, 1, 100, "pageSize");
   } catch (e) {
     const msg = e instanceof BadRequest ? e.message : "invalid JSON body";

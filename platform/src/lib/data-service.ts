@@ -734,7 +734,9 @@ export class DataService {
     if (!Number.isFinite(n) || n <= 0) {
       throw new RangeError(`getTopByAmount: n must be a positive finite number, got ${n}`);
     }
-    const limit = Math.floor(n);
+    // Cap the interpolated LIMIT so an absurd n can't produce an out-of-range
+    // BIGINT literal; the whole market is only ~5k codes anyway.
+    const limit = Math.min(Math.floor(n), 10000);
 
     const snapshot = await readScreenerSnapshot();
     if (snapshot) {

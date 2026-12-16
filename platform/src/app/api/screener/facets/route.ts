@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { dataService } from "@/lib/data-service";
 import { requirePermission } from "@/lib/auth";
+import { ApiError } from "@/lib/api-error";
 import { TtlCache } from "@/lib/ttl-cache";
 
 export const runtime = "nodejs";
@@ -30,7 +31,14 @@ async function loadFacets(): Promise<Facets> {
 }
 
 export async function GET() {
-  await requirePermission("screener:run");
+  try {
+    await requirePermission("screener:run");
+  } catch (e) {
+    if (e instanceof ApiError) {
+      return NextResponse.json({ error: e.message, code: e.code }, { status: e.status });
+    }
+    throw e;
+  }
 
   try {
     const facets = await facetsCache.get("all", FACETS_TTL_MS, loadFacets);
