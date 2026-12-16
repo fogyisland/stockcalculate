@@ -10,11 +10,16 @@
 import { spawn } from "child_process";
 import { promises as fs, readFileSync } from "fs";
 import path from "path";
-import { normalizeNetworkSettings } from "./network-settings-logic";
 import {
-  DEFAULT_NETWORK_SETTINGS,
+  maskProxyUrl,
+  normalizeNetworkSettings,
+  resolveGlobalProxyUrl,
+  resolveProxyForScope,
+} from "./network-settings-logic";
+import {
   type NetworkProxyTestResult,
   type NetworkSettings,
+  type ProxyScopeKey,
 } from "./network-settings-types";
 
 const REPO_ROOT = path.resolve(process.cwd(), "..");
@@ -46,10 +51,10 @@ export async function getNetworkSettings(): Promise<NetworkSettings> {
     return normalizeNetworkSettings(JSON.parse(raw) as unknown);
   } catch (err) {
     if (isErrnoException(err) && err.code === "ENOENT") {
-      return { ...DEFAULT_NETWORK_SETTINGS };
+      return normalizeNetworkSettings(null);
     }
     console.error("[network-settings] 读取全局代理配置失败，使用默认值:", err);
-    return { ...DEFAULT_NETWORK_SETTINGS };
+    return normalizeNetworkSettings(null);
   }
 }
 
@@ -63,10 +68,10 @@ export function getNetworkSettingsSync(): NetworkSettings {
     return normalizeNetworkSettings(JSON.parse(raw) as unknown);
   } catch (err) {
     if (isErrnoException(err) && err.code === "ENOENT") {
-      return { ...DEFAULT_NETWORK_SETTINGS };
+      return normalizeNetworkSettings(null);
     }
     console.error("[network-settings] 同步读取全局代理配置失败，使用默认值:", err);
-    return { ...DEFAULT_NETWORK_SETTINGS };
+    return normalizeNetworkSettings(null);
   }
 }
 
@@ -87,12 +92,32 @@ export async function updateNetworkSettings(
   return normalized;
 }
 
-/** Copy base env and inject STOCK_PROXY_URL when a proxy is configured. */
+/**
+ * Copy base env and inject STOCK_PROXY_URL when a proxy is configured.
+ * When disabled, clear inherited proxy variables and set STOCK_PROXY_DISABLE=1
+ * so Python's net_proxy.py forces a direct connection.
+ */
 export function applyProxyEnv(
   baseEnv: NodeJS.ProcessEnv,
   proxyUrl: string,
+  enabled = true,
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...baseEnv };
+  if (!enabled) {
+    delete env.STOCK_PROXY_URL;
+    for (const key of [
+      "HTTP_PROXY",
+      "http_proxy",
+      "HTTPS_PROXY",
+      "https_proxy",
+      "ALL_PROXY",
+      "all_proxy",
+    ]) {
+      delete env[key];
+    }
+    env.STOCK_PROXY_DISABLE = "1";
+    return env;
+  }
   const trimmed = proxyUrl.trim();
   if (trimmed.length > 0) {
     env.STOCK_PROXY_URL = trimmed;
@@ -101,12 +126,17 @@ export function applyProxyEnv(
   return env;
 }
 
-/** Build child env with the saved global proxy applied (empty = inherit env). */
+/**
+ * Build child env for a given access category. Unchecked categories are forced
+ * direct; checked categories use the saved global proxy or inherit env/detect.
+ */
 export async function withNetworkProxyEnv(
   baseEnv: NodeJS.ProcessEnv,
+  scopeKey: ProxyScopeKey,
 ): Promise<NodeJS.ProcessEnv> {
   const settings = await getNetworkSettings();
-  return applyProxyEnv(baseEnv, settings.proxyUrl);
+  const runtime = resolveProxyForScope(settings, scopeKey);
+  return applyProxyEnv(baseEnv, runtime.proxyUrl, runtime.enabled);
 }
 
 /**
@@ -120,7 +150,8 @@ export async function testNetworkProxy(
   const testedAt = Date.now();
   const settings = await getNetworkSettings();
   const proxyUrl =
-    proxyUrlOverride === undefined ? settings.proxyUrl : proxyUrlOverride.trim();
+    proxyUrlOverride === undefined ? resolveGlobalProxyUrl(settings) : proxyUrlOverride.trim();
+  const maskedProxyUrl = maskProxyUrl(proxyUrl);
   const env = applyProxyEnv(
     {
       ...process.env,
@@ -148,13 +179,14 @@ export async function testNetworkProxy(
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      const redacted = proxyUrl.length > 0 ? output.split(proxyUrl).join(maskedProxyUrl) : output;
       resolve({
         ok,
         exitCode,
         timedOut,
         durationMs: Date.now() - testedAt,
-        output: output.trim().slice(-TEST_OUTPUT_MAX),
-        proxyUrl,
+        output: redacted.trim().slice(-TEST_OUTPUT_MAX),
+        proxyUrl: maskedProxyUrl,
         testedAt,
       });
     };

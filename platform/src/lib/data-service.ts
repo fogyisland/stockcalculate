@@ -778,7 +778,7 @@ export class DataService {
     }
 
     // Not cached — fetch via the Python helper (with the current external proxy).
-    const env = await withNetworkProxyEnv({ ...process.env });
+    const env = await withNetworkProxyEnv({ ...process.env }, "collection");
     const exitCode = await new Promise<number>((resolve) => {
       const proc = spawn(
         resolvePythonBin(),

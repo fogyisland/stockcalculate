@@ -3,7 +3,8 @@ import { apiHandler, BadRequestError } from "@/lib/api-error";
 import { requirePermission } from "@/lib/auth";
 import { RealtimeDaemonManager } from "@/lib/realtime-daemon-manager";
 import {
-  resolveEffectiveProxyUrl,
+  resolveDaemonProxyRuntime,
+  resolveGlobalProxyUrl,
   validateNetworkSettingsInput,
 } from "@/lib/network-settings-logic";
 import {
@@ -24,6 +25,7 @@ export const runtime = "nodejs";
 interface NetworkInfo {
   settings: NetworkSettings;
   effectiveProxyUrl: string;
+  daemonProxyEnabled: boolean;
   environment: NetworkSettingsEnvironment;
   settingsPath: string;
 }
@@ -40,9 +42,11 @@ async function buildInfo(): Promise<NetworkInfo> {
     pythonBin: resolvePythonBin(),
     daemonProxyUrl,
   };
+  const runtime = resolveDaemonProxyRuntime(daemonProxyUrl, settings);
   return {
     settings,
-    effectiveProxyUrl: resolveEffectiveProxyUrl(daemonProxyUrl, settings.proxyUrl),
+    effectiveProxyUrl: runtime.enabled ? runtime.proxyUrl : "",
+    daemonProxyEnabled: runtime.enabled,
     environment,
     settingsPath: getNetworkSettingsPath(),
   };
@@ -71,13 +75,21 @@ export const PUT = apiHandler(async (req: NextRequest) => {
 
 export const POST = apiHandler(async (req: NextRequest) => {
   await requirePermission("report:config");
-  const body = (await req.json().catch(() => null)) as { proxyUrl?: unknown } | null;
+  const body = (await req.json().catch(() => null)) as unknown;
   let proxyUrlOverride: string | undefined;
-  if (body && body.proxyUrl !== undefined) {
-    if (typeof body.proxyUrl !== "string") {
-      throw new BadRequestError("proxyUrl 必须是字符串");
+  if (typeof body === "object" && body !== null && !Array.isArray(body)) {
+    const record = body as Record<string, unknown>;
+    const hasDraft =
+      "proxyUrl" in record || "username" in record || "password" in record;
+    if (hasDraft) {
+      const validated = validateNetworkSettingsInput({
+        proxyUrl: record.proxyUrl ?? "",
+        username: record.username,
+        password: record.password,
+      });
+      if (!validated.ok) throw new BadRequestError(validated.error);
+      proxyUrlOverride = resolveGlobalProxyUrl(validated.value);
     }
-    proxyUrlOverride = body.proxyUrl;
   }
   const result: NetworkProxyTestResult = await testNetworkProxy(proxyUrlOverride);
   return NextResponse.json({ result });

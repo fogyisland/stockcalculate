@@ -15,7 +15,11 @@ import { spawn, type ChildProcess } from "child_process";
 import path from "path";
 import { promises as fs } from "fs";
 import { isTradingTime } from "./is-trading-time";
-import { resolveEffectiveProxyUrl } from "./network-settings-logic";
+import {
+  proxyRuntimeKey,
+  resolveDaemonProxyRuntime,
+  maskProxyUrl,
+} from "./network-settings-logic";
 import {
   applyProxyEnv,
   getNetworkSettingsSync,
@@ -107,7 +111,7 @@ export class RealtimeDaemonManager {
   private proc: ChildProcess | null = null;
   private procGeneration = 0;
   private procStartedAt: number | null = null;
-  private spawnedProxyUrl = "";
+  private spawnedProxyKey = "";
   private state: DaemonProcessState = "stopped";
   private stopIntents = new Map<number, StopIntent>();
 
@@ -203,10 +207,10 @@ export class RealtimeDaemonManager {
       }
 
       const wasDisabled = !previous.enabled;
-      const globalProxyUrl = getNetworkSettingsSync().proxyUrl;
+      const globalSettings = getNetworkSettingsSync();
       const proxyChanged =
-        resolveEffectiveProxyUrl(previous.proxyUrl, globalProxyUrl) !==
-        resolveEffectiveProxyUrl(next.proxyUrl, globalProxyUrl);
+        proxyRuntimeKey(resolveDaemonProxyRuntime(previous.proxyUrl, globalSettings)) !==
+        proxyRuntimeKey(resolveDaemonProxyRuntime(next.proxyUrl, globalSettings));
       this.consecutiveCrashes = 0;
       this.lastHealthRestartAt = 0;
 
@@ -288,9 +292,11 @@ export class RealtimeDaemonManager {
     await this.ensureReady();
     return this.runExclusive(async () => {
       if (!this.proc || !this.config.enabled) return { restarted: false };
-      const globalProxyUrl = getNetworkSettingsSync().proxyUrl;
-      const effective = resolveEffectiveProxyUrl(this.config.proxyUrl, globalProxyUrl);
-      if (effective === this.spawnedProxyUrl) return { restarted: false };
+      const runtime = resolveDaemonProxyRuntime(
+        this.config.proxyUrl,
+        getNetworkSettingsSync(),
+      );
+      if (proxyRuntimeKey(runtime) === this.spawnedProxyKey) return { restarted: false };
       await this.stopProcess("restart");
       this.spawnProcess("config:global-proxy");
       return { restarted: true };
@@ -471,11 +477,12 @@ export class RealtimeDaemonManager {
   private resolveChildRuntime(): {
     env: NodeJS.ProcessEnv;
     effectiveProxyUrl: string;
+    proxyEnabled: boolean;
+    proxyKey: string;
   } {
-    const globalProxyUrl = getNetworkSettingsSync().proxyUrl;
-    const effectiveProxyUrl = resolveEffectiveProxyUrl(
+    const runtime = resolveDaemonProxyRuntime(
       this.config.proxyUrl,
-      globalProxyUrl,
+      getNetworkSettingsSync(),
     );
     const baseEnv: NodeJS.ProcessEnv = {
       ...process.env,
@@ -485,8 +492,10 @@ export class RealtimeDaemonManager {
       REALTIME_DAEMON_CONFIG: this.configPath,
     };
     return {
-      env: applyProxyEnv(baseEnv, effectiveProxyUrl),
-      effectiveProxyUrl,
+      env: applyProxyEnv(baseEnv, runtime.proxyUrl, runtime.enabled),
+      effectiveProxyUrl: runtime.enabled ? runtime.proxyUrl : "",
+      proxyEnabled: runtime.enabled,
+      proxyKey: proxyRuntimeKey(runtime),
     };
   }
 
@@ -511,7 +520,9 @@ export class RealtimeDaemonManager {
     this.pushManagerLog(`启动守护进程 (${reason}): ${this.pythonBin} ${this.scriptPath}`);
     const childRuntime = this.resolveChildRuntime();
     if (childRuntime.effectiveProxyUrl.length > 0) {
-      this.pushLog(`[manager] 出网代理: ${childRuntime.effectiveProxyUrl}`);
+      this.pushLog(`[manager] 出网代理: ${maskProxyUrl(childRuntime.effectiveProxyUrl)}`);
+    } else if (!childRuntime.proxyEnabled) {
+      this.pushLog("[manager] 出网代理: 已按访问范围禁用（直连）");
     }
 
     let child: ChildProcess;
@@ -533,7 +544,7 @@ export class RealtimeDaemonManager {
     }
 
     this.proc = child;
-    this.spawnedProxyUrl = childRuntime.effectiveProxyUrl;
+    this.spawnedProxyKey = childRuntime.proxyKey;
     child.stdout?.on("data", (chunk: Buffer | string) => this.appendOutput(chunk, false));
     child.stderr?.on("data", (chunk: Buffer | string) => this.appendOutput(chunk, true));
 

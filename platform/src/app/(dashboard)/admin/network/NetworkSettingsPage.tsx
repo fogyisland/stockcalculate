@@ -1,21 +1,30 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Alert, App, Button, Form, Input, Space } from "antd";
+import { Alert, App, Button, Checkbox, Form, Input, Space } from "antd";
 import {
   ApiOutlined,
   ReloadOutlined,
   SaveOutlined,
 } from "@ant-design/icons";
-import type {
-  NetworkProxyTestResult,
-  NetworkSettings,
-  NetworkSettingsEnvironment,
+import {
+  maskProxyUrl,
+  resolveGlobalProxyUrl,
+} from "@/lib/network-settings-logic";
+import {
+  PROXY_SCOPE_KEYS,
+  PROXY_SCOPE_OPTIONS,
+  type NetworkProxyTestResult,
+  type NetworkSettings,
+  type NetworkSettingsEnvironment,
+  type ProxyScope,
+  type ProxyScopeKey,
 } from "@/lib/network-settings-types";
 
 interface NetworkInfo {
   settings: NetworkSettings;
   effectiveProxyUrl: string;
+  daemonProxyEnabled: boolean;
   environment: NetworkSettingsEnvironment;
   settingsPath: string;
 }
@@ -23,6 +32,7 @@ interface NetworkInfo {
 interface InfoResponse {
   settings?: NetworkSettings;
   effectiveProxyUrl?: string;
+  daemonProxyEnabled?: boolean;
   environment?: NetworkSettingsEnvironment;
   settingsPath?: string;
   daemonRestarted?: boolean;
@@ -36,6 +46,23 @@ interface TestResponse {
 
 interface FormValues {
   proxyUrl: string;
+  username: string;
+  password: string;
+  scopeKeys: ProxyScopeKey[];
+}
+
+function buildScope(keys: ProxyScopeKey[] | undefined): ProxyScope {
+  const selected = new Set(keys ?? []);
+  return {
+    collection: selected.has("collection"),
+    report: selected.has("report"),
+    factors: selected.has("factors"),
+    realtime: selected.has("realtime"),
+  };
+}
+
+function buildScopeKeys(scope: ProxyScope): ProxyScopeKey[] {
+  return PROXY_SCOPE_KEYS.filter((key) => scope[key]);
 }
 
 async function readJson<T>(res: Response): Promise<T> {
@@ -95,6 +122,7 @@ export function NetworkSettingsPage() {
       const next: NetworkInfo = {
         settings: payload.settings,
         effectiveProxyUrl: payload.effectiveProxyUrl ?? "",
+        daemonProxyEnabled: payload.daemonProxyEnabled ?? true,
         environment: payload.environment,
         settingsPath: payload.settingsPath ?? "",
       };
@@ -122,7 +150,12 @@ export function NetworkSettingsPage() {
   // AntD warns that the form instance is not connected to a Form element.
   useEffect(() => {
     if (!info) return;
-    form.setFieldsValue({ proxyUrl: info.settings.proxyUrl });
+    form.setFieldsValue({
+      proxyUrl: info.settings.proxyUrl,
+      username: info.settings.username,
+      password: info.settings.password,
+      scopeKeys: buildScopeKeys(info.settings.scope),
+    });
   }, [info, form]);
 
   async function save(values: FormValues) {
@@ -131,7 +164,12 @@ export function NetworkSettingsPage() {
       const res = await fetch("/api/admin/network", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ proxyUrl: values.proxyUrl ?? "" }),
+        body: JSON.stringify({
+          proxyUrl: values.proxyUrl ?? "",
+          username: values.username ?? "",
+          password: values.password ?? "",
+          scope: buildScope(values.scopeKeys),
+        }),
       });
       const payload = await readJson<InfoResponse>(res);
       if (!res.ok || !payload.settings || !payload.environment) {
@@ -140,6 +178,7 @@ export function NetworkSettingsPage() {
       const next: NetworkInfo = {
         settings: payload.settings,
         effectiveProxyUrl: payload.effectiveProxyUrl ?? "",
+        daemonProxyEnabled: payload.daemonProxyEnabled ?? true,
         environment: payload.environment,
         settingsPath: payload.settingsPath ?? "",
       };
@@ -160,13 +199,15 @@ export function NetworkSettingsPage() {
   async function runTest() {
     setTesting(true);
     try {
-      const draft = form.getFieldValue("proxyUrl");
+      const draft = {
+        proxyUrl: form.getFieldValue("proxyUrl") ?? "",
+        username: form.getFieldValue("username") ?? "",
+        password: form.getFieldValue("password") ?? "",
+      };
       const res = await fetch("/api/admin/network", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          proxyUrl: typeof draft === "string" ? draft : "",
-        }),
+        body: JSON.stringify(draft),
       });
       const payload = await readJson<TestResponse>(res);
       if (!res.ok || !payload.result) {
@@ -185,9 +226,18 @@ export function NetworkSettingsPage() {
   }
 
   const savedProxy = info?.settings.proxyUrl ?? "";
+  const savedUsername = info?.settings.username ?? "";
+  const savedPassword = info?.settings.password ?? "";
+  const savedPasswordSet = savedPassword.length > 0;
+  const savedScopeKeys = info ? buildScopeKeys(info.settings.scope) : [];
+  const savedDisplay = info ? maskProxyUrl(resolveGlobalProxyUrl(info.settings)) : "";
   const daemonOverride = info?.environment.daemonProxyUrl ?? null;
+  const daemonProxyEnabled = info?.daemonProxyEnabled ?? true;
   const envProxy = info?.environment.envProxyUrl ?? null;
   const effectiveProxy = info?.effectiveProxyUrl ?? "";
+  const effectiveDisplay = effectiveProxy ? maskProxyUrl(effectiveProxy) : "";
+  const daemonOverrideDisplay = daemonOverride ? maskProxyUrl(daemonOverride) : "";
+  const envProxyDisplay = envProxy ? maskProxyUrl(envProxy) : "";
 
   return (
     <div className="page-stack">
@@ -235,22 +285,36 @@ export function NetworkSettingsPage() {
             <SummaryCell
               label="全局外部代理"
               value={savedProxy ? "已配置" : "未配置"}
-              sub={savedProxy || "继承服务端环境 / 自动探测"}
+              sub={
+                savedProxy
+                  ? savedDisplay
+                  : "继承服务端环境 / 自动探测"
+              }
             />
             <SummaryCell
               label="守护进程覆盖"
               value={daemonOverride ? "已覆盖" : "未覆盖"}
-              sub={daemonOverride || "使用全局外部代理"}
+              sub={daemonOverrideDisplay || "使用全局外部代理"}
             />
             <SummaryCell
               label="当前生效代理"
-              value={effectiveProxy ? "指定代理" : "继承环境"}
-              sub={effectiveProxy || "服务端环境变量或本机自动探测"}
+              value={
+                !daemonProxyEnabled
+                  ? "已禁用直连"
+                  : effectiveProxy
+                    ? "指定代理"
+                    : "继承环境"
+              }
+              sub={
+                !daemonProxyEnabled
+                  ? "行情守护未勾选代理且无独立覆盖"
+                  : effectiveDisplay || "服务端环境变量或本机自动探测"
+              }
             />
             <SummaryCell
               label="服务端环境代理"
               value={envProxy ? "已设置" : "未设置"}
-              sub={envProxy || "STOCK_PROXY_URL"}
+              sub={envProxyDisplay || "STOCK_PROXY_URL"}
             />
           </div>
 
@@ -262,7 +326,12 @@ export function NetworkSettingsPage() {
               <Form
                 form={form}
                 layout="vertical"
-                initialValues={{ proxyUrl: savedProxy }}
+                initialValues={{
+                  proxyUrl: savedProxy,
+                  username: savedUsername,
+                  password: savedPassword,
+                  scopeKeys: savedScopeKeys,
+                }}
                 onFinish={(values) => void save(values)}
               >
                 <Form.Item
@@ -274,7 +343,54 @@ export function NetworkSettingsPage() {
                   <Input
                     placeholder="例如 http://127.0.0.1:10808 或 socks5://127.0.0.1:1080"
                     allowClear
+                    autoComplete="off"
                   />
+                </Form.Item>
+                <Form.Item
+                  label="代理用户名（可选）"
+                  name="username"
+                  rules={[{ max: 200, message: "代理用户名长度不能超过 200" }]}
+                  extra="代理服务需要认证时填写；不需要认证请留空。也可以直接把带用户名密码的代理 URL 粘贴到上方，保存时会自动拆分。"
+                >
+                  <Input placeholder="例如 user" allowClear autoComplete="off" />
+                </Form.Item>
+                <Form.Item
+                  label="代理密码（可选）"
+                  name="password"
+                  dependencies={["username"]}
+                  rules={[
+                    { max: 300, message: "代理密码长度不能超过 300" },
+                    ({ getFieldValue }) => ({
+                      validator(_rule, value: unknown) {
+                        const password = typeof value === "string" ? value : "";
+                        const username = String(getFieldValue("username") ?? "").trim();
+                        if (password.length > 0 && username.length === 0) {
+                          return Promise.reject(new Error("填写代理密码时必须同时填写用户名"));
+                        }
+                        return Promise.resolve();
+                      },
+                    }),
+                  ]}
+                  extra="仅使用用户名认证（无密码）时这里留空即可；密码保存在服务端 data/settings/network.json，仅管理员可读取。"
+                >
+                  <Input.Password
+                    placeholder="代理密码，可留空"
+                    autoComplete="new-password"
+                  />
+                </Form.Item>
+                <Form.Item
+                  label="使用代理的访问范围"
+                  name="scopeKeys"
+                  extra="勾选需要通过外部代理出网的访问；取消勾选将强制直连（清除继承的服务端代理环境变量并禁止自动探测）。守护进程若单独配置了代理地址，不受此处勾选影响。"
+                >
+                  <Checkbox.Group className="proxy-scope-group">
+                    {PROXY_SCOPE_OPTIONS.map((option) => (
+                      <Checkbox key={option.key} value={option.key}>
+                        <span className="proxy-scope-label">{option.label}</span>
+                        <span className="proxy-scope-desc">{option.description}</span>
+                      </Checkbox>
+                    ))}
+                  </Checkbox.Group>
                 </Form.Item>
                 <Space wrap>
                   <Button
@@ -296,7 +412,12 @@ export function NetworkSettingsPage() {
                     htmlType="button"
                     disabled={saving}
                     onClick={() => {
-                      form.setFieldsValue({ proxyUrl: savedProxy });
+                      form.setFieldsValue({
+                        proxyUrl: savedProxy,
+                        username: savedUsername,
+                        password: savedPassword,
+                        scopeKeys: savedScopeKeys,
+                      });
                     }}
                   >
                     重置为已保存
@@ -344,16 +465,41 @@ export function NetworkSettingsPage() {
               </div>
               <dl className="data-specs">
                 <SpecRow label="全局外部代理">
-                  {savedProxy || <span className="muted">未配置</span>}
+                  {savedDisplay ? (
+                    <>
+                      <code>{savedDisplay}</code>
+                      {savedUsername ? (
+                        <span className="muted">
+                          （用户名 {savedUsername}
+                          {savedPasswordSet ? "，已设置密码" : "，无密码"}）
+                        </span>
+                      ) : (
+                        <span className="muted">（无认证）</span>
+                      )}
+                    </>
+                  ) : (
+                    <span className="muted">未配置</span>
+                  )}
                 </SpecRow>
                 <SpecRow label="守护进程覆盖">
-                  {daemonOverride || <span className="muted">未覆盖</span>}
+                  {daemonOverrideDisplay || <span className="muted">未覆盖</span>}
                 </SpecRow>
                 <SpecRow label="当前生效代理">
-                  {effectiveProxy || <span className="muted">继承服务端环境 / 自动探测</span>}
+                  {!daemonProxyEnabled ? (
+                    <span className="muted">已按访问范围禁用（直连）</span>
+                  ) : (
+                    effectiveDisplay || <span className="muted">继承服务端环境 / 自动探测</span>
+                  )}
+                </SpecRow>
+                <SpecRow label="启用范围">
+                  {PROXY_SCOPE_OPTIONS.filter((option) =>
+                    info.settings.scope[option.key],
+                  ).map((option) => option.label).join("、") || (
+                    <span className="muted">全部直连</span>
+                  )}
                 </SpecRow>
                 <SpecRow label="服务端环境">
-                  {envProxy ? <code>{envProxy}</code> : <span className="muted">未设置</span>}
+                  {envProxyDisplay ? <code>{envProxyDisplay}</code> : <span className="muted">未设置</span>}
                 </SpecRow>
                 <SpecRow label="Python 可执行文件">
                   <code>{info.environment.pythonBin}</code>
@@ -364,7 +510,7 @@ export function NetworkSettingsPage() {
               </dl>
               <p className="panel-hint">
                 优先级：行情守护进程独立代理 &gt; 全局外部代理 &gt; 服务端环境变量 / 本机自动探测。
-                代理修改保存后，新启动的采集、报告与因子任务直接使用最新配置。
+                未勾选的访问范围会强制直连；代理与认证修改保存后，新启动的采集、报告与因子任务直接使用最新配置。
               </p>
             </section>
           </div>

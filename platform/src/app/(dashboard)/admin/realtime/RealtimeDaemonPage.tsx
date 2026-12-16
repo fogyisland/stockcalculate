@@ -19,6 +19,7 @@ import {
   SyncOutlined,
 } from "@ant-design/icons";
 import Link from "next/link";
+import { maskProxyUrl } from "@/lib/network-settings-logic";
 import {
   DEFAULT_REALTIME_DAEMON_CONFIG,
   type DaemonAction,
@@ -450,11 +451,16 @@ export function RealtimeDaemonPage() {
                     <>
                       留空继承{" "}
                       <Link href="/admin/network">网络代理</Link>{" "}
-                      中的全局外部代理或服务端环境变量；填写后以 STOCK_PROXY_URL 注入守护进程并优先生效，修改代理地址会自动重启进程。
+                      中的全局外部代理或服务端环境变量；填写后以 STOCK_PROXY_URL
+                      注入守护进程并优先生效，修改代理地址会自动重启进程。需要认证时可写为
+                      http://用户名:密码@主机:端口。
                     </>
                   }
                 >
-                  <Input placeholder="例如 http://127.0.0.1:10808" allowClear />
+                  <Input
+                    placeholder="例如 http://127.0.0.1:10808 或 http://user:pass@127.0.0.1:10808"
+                    allowClear
+                  />
                 </Form.Item>
                 <Space wrap>
                   <Button type="primary" htmlType="submit" loading={saving}>
@@ -497,7 +503,7 @@ export function RealtimeDaemonPage() {
                 <SpecRow label="出网代理">
                   {status.config.proxyUrl ? (
                     <>
-                      <code>{status.config.proxyUrl}</code>
+                      <code>{maskProxyUrl(status.config.proxyUrl)}</code>
                       <span className="muted">（守护进程独立覆盖）</span>
                     </>
                   ) : (

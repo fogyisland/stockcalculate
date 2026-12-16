@@ -35,7 +35,7 @@ import socket
 import sys
 from dataclasses import dataclass
 from typing import Callable, Mapping
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 DEFAULT_PROXY_CANDIDATES: tuple[tuple[str, int], ...] = (
     ("127.0.0.1", 10808),
@@ -114,8 +114,8 @@ def parse_proxy_url(raw: str) -> ProxyConfig:
         scheme=scheme,
         host=host,
         port=port,
-        username=parts.username,
-        password=parts.password,
+        username=unquote(parts.username) if parts.username is not None else None,
+        password=unquote(parts.password) if parts.password is not None else None,
     )
 
 

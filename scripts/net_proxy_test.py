@@ -46,6 +46,16 @@ class ParseProxyUrlTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_proxy_url("ftp://127.0.0.1:21")
 
+    def test_percent_encoded_credentials(self) -> None:
+        config = parse_proxy_url("socks5://u%40x:p%3Ass@127.0.0.1:1080")
+        self.assertEqual(config.username, "u@x")
+        self.assertEqual(config.password, "p:ss")
+        self.assertEqual(config.url, "socks5://u%40x:p%3Ass@127.0.0.1:1080")
+        self.assertEqual(
+            config.requests_proxies()["https"],
+            "socks5://u%40x:p%3Ass@127.0.0.1:1080",
+        )
+
     def test_requires_explicit_port(self) -> None:
         with self.assertRaises(ValueError):
             parse_proxy_url("http://127.0.0.1")

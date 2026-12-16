@@ -288,11 +288,16 @@ export class JobManager {
     // download_*.py) live at the top of REPO_ROOT and are resolved by
     // absolute path, so the extra PYTHONPATH entry is harmless.
     // Re-read the platform-wide proxy per spawn so admin changes apply to the
-    // next job without restarting the Node server.
-    const env = await withNetworkProxyEnv({
-      ...process.env,
-      PYTHONPATH: path.join(REPO_ROOT, "scripts"),
-    });
+    // next job without restarting the Node server. Report jobs follow the
+    // "report" scope toggle; all other collection jobs follow "collection".
+    const scopeKey = taskName === "report" ? "report" : "collection";
+    const env = await withNetworkProxyEnv(
+      {
+        ...process.env,
+        PYTHONPATH: path.join(REPO_ROOT, "scripts"),
+      },
+      scopeKey,
+    );
     const proc = spawn(cmd, args, { cwd: REPO_ROOT, env, windowsHide: true });
     this.state.currentProc = proc;
 

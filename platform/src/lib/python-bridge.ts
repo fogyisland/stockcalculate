@@ -20,10 +20,13 @@ export async function runPythonAnalysis(
 ): Promise<string> {
   // Apply the current platform-wide external proxy per invocation so admin
   // changes take effect without a server restart.
-  const env = await withNetworkProxyEnv({
-    ...process.env,
-    PYTHONPATH: PYTHONPATH_DIR,
-  });
+  const env = await withNetworkProxyEnv(
+    {
+      ...process.env,
+      PYTHONPATH: PYTHONPATH_DIR,
+    },
+    "factors",
+  );
 
   return new Promise<string>((resolve, reject) => {
     const proc = spawn(resolvePythonBin(), ["-m", "factor_pipeline", ...args], {
