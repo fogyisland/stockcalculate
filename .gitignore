@@ -2,6 +2,17 @@
 __pycache__/
 *.pyc
 
+# Node 依赖与构建产物
+node_modules/
+.next/
+.next-*/
+*.log
+.eslintcache
+tsconfig.tsbuildinfo
+
+# Prisma 本地开发库
+prisma/migrations/dev.db*
+
 # 本地数据资产（大体量 parquet / 进度 / 日志，不入 Git）
 data/
 
@@ -9,9 +20,9 @@ data/
 Up/
 
 # 本地会话 cookie 与密钥
-platform/cookies-*.txt
-platform/.env
-platform/.env.local
+cookies-*.txt
+.env
+.env.local
 
 # 本地 MySQL 实例（mysqld datadir / tmp）与本地调试产物（含会话 cookie）
 .localdb/

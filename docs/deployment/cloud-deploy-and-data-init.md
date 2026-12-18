@@ -17,11 +17,11 @@ python scripts/package_up.py --include-daily   # 额外把 data/daily 打进包�
 
 | 路径 | 内容 | 体积 |
 |---|---|---|
-| `Up/platform/` | 平台源码（不含 `node_modules` / `.next` / `.env`） | 1.4 MB |
+| `Up/`锛堝簲鐢ㄦ牴锛歱ackage.json / src/ / prisma/锛?| 平台源码（不含 `node_modules` / `.next` / `.env`） | 1.4 MB |
 | `Up/scripts/` | Python 因子流水线 + 报告字体 `NotoSansSC-Regular.ttf` | 18.2 MB |
 | `Up/docs/` | 本文档副本 `cloud-deploy-and-data-init.md` | 12 KB |
 | `Up/data/` | `stock_list.csv` + `factor_models/` + `factors/backtest/` | 4.8 MB |
-| `Up/platform/prisma/seed-snapshots/` | 采集数据快照（含 72.5 万行每日因子值） | 9.1 MB |
+| `Up/prisma/seed-snapshots/` | 采集数据快照（含 72.5 万行每日因子值） | 9.1 MB |
 | `Up/sync-data.sh` / `.ps1` | 单独同步 `data/daily`（1.2 GiB，未随包携带） | < 1 KB |
 | `Up/README.md` / `MANIFEST.txt` | 包说明与逐文件体积清单 | ~26 KB |
 | 合计 | 349 个文件 | **≈ 33 MB** |
@@ -35,18 +35,18 @@ python scripts/package_up.py --include-daily   # 额外把 data/daily 打进包�
 
 | 类型 | 路径 | 说明 |
 |---|---|---|
-| 页面 | `platform/src/app/(dashboard)/admin/init/page.tsx` | 服务端入口，校验 `report:config`，无权限跳转 `/dashboard` |
-| 页面 | `platform/src/app/(dashboard)/admin/init/InitPage.tsx` | 客户端界面：表状态、源统计、步骤说明、执行结果、执行进度 |
-| 接口 | `platform/src/app/api/admin/init/route.ts` | `GET` 状态、`POST` 执行，均需 `report:config` |
-| 核心逻辑 | `platform/src/lib/init-seed.ts` | 编排、并发锁、步骤元数据、进度与最近一次执行结果 |
-| 核心逻辑 | `platform/src/lib/init-seed-steps.ts` | 7 个幂等 seed 步骤 |
-| 核心逻辑 | `platform/src/lib/init-seed-sources.ts` | 扫描 `data/` 与模型/回测产物，DuckDB 计算股票池 |
-| 核心逻辑 | `platform/src/lib/init-seed-snapshots.ts` | 读取并导入 `platform/prisma/seed-snapshots/*.json.gz` |
-| 核心逻辑 | `platform/src/lib/init-seed-catalog.ts` | 内嵌 RBAC 与 39 个因子定义 |
-| 核心逻辑 | `platform/src/lib/init-seed-calc.ts` | 纯函数（指标复刻、日期/代码归一化等） |
-| 核心逻辑 | `platform/src/lib/init-seed-types.ts` | 前后端共享类型 |
-| 测试 | `platform/src/lib/__tests__/init-seed-calc.smoke.ts` | 纯函数冒烟测试（已接入 `npm test`） |
-| 数据 | `platform/prisma/seed-snapshots/*.json.gz` | 4 个采集数据快照（公告/监管/情绪/因子值） |
+| 页面 | `src/app/(dashboard)/admin/init/page.tsx` | 服务端入口，校验 `report:config`，无权限跳转 `/dashboard` |
+| 页面 | `src/app/(dashboard)/admin/init/InitPage.tsx` | 客户端界面：表状态、源统计、步骤说明、执行结果、执行进度 |
+| 接口 | `src/app/api/admin/init/route.ts` | `GET` 状态、`POST` 执行，均需 `report:config` |
+| 核心逻辑 | `src/lib/init-seed.ts` | 编排、并发锁、步骤元数据、进度与最近一次执行结果 |
+| 核心逻辑 | `src/lib/init-seed-steps.ts` | 7 个幂等 seed 步骤 |
+| 核心逻辑 | `src/lib/init-seed-sources.ts` | 扫描 `data/` 与模型/回测产物，DuckDB 计算股票池 |
+| 核心逻辑 | `src/lib/init-seed-snapshots.ts` | 读取并导入 `prisma/seed-snapshots/*.json.gz` |
+| 核心逻辑 | `src/lib/init-seed-catalog.ts` | 内嵌 RBAC 与 39 个因子定义 |
+| 核心逻辑 | `src/lib/init-seed-calc.ts` | 纯函数（指标复刻、日期/代码归一化等） |
+| 核心逻辑 | `src/lib/init-seed-types.ts` | 前后端共享类型 |
+| 测试 | `src/lib/__tests__/init-seed-calc.smoke.ts` | 纯函数冒烟测试（已接入 `npm test`） |
+| 数据 | `prisma/seed-snapshots/*.json.gz` | 4 个采集数据快照（公告/监管/情绪/因子值） |
 | 工具 | `scripts/export_seed_snapshots.py` | 从当前 MySQL 重新导出快照 |
 
 菜单入口：`管理配置 → 数据初始化`（`DashboardShell.tsx` 的 `MENU_GROUPS` 与 `PAGE_TITLES` 已更新）。
@@ -59,19 +59,19 @@ python scripts/package_up.py --include-daily   # 额外把 data/daily 打进包�
 
 | 文件 | 大小 (B) |
 |---|---|
-| `platform/src/lib/init-seed-steps.ts` | 21,760 |
-| `platform/src/app/(dashboard)/admin/init/InitPage.tsx` | 14,987 |
-| `platform/src/lib/init-seed-sources.ts` | 13,108 |
-| `platform/src/lib/init-seed.ts` | 12,883 |
-| `platform/src/lib/init-seed-snapshots.ts` | 10,791 |
-| `platform/src/lib/init-seed-catalog.ts` | 7,975 |
-| `platform/src/lib/init-seed-calc.ts` | 7,643 |
-| `platform/src/lib/__tests__/init-seed-calc.smoke.ts` | 4,268 |
+| `src/lib/init-seed-steps.ts` | 21,760 |
+| `src/app/(dashboard)/admin/init/InitPage.tsx` | 14,987 |
+| `src/lib/init-seed-sources.ts` | 13,108 |
+| `src/lib/init-seed.ts` | 12,883 |
+| `src/lib/init-seed-snapshots.ts` | 10,791 |
+| `src/lib/init-seed-catalog.ts` | 7,975 |
+| `src/lib/init-seed-calc.ts` | 7,643 |
+| `src/lib/__tests__/init-seed-calc.smoke.ts` | 4,268 |
 | `scripts/export_seed_snapshots.py` | 2,914 |
-| `platform/src/lib/init-seed-types.ts` | 2,162 |
-| `platform/src/app/api/admin/init/route.ts` | 975 |
-| `platform/src/app/(dashboard)/admin/init/page.tsx` | 381 |
-| `platform/prisma/seed-snapshots/`（4 个 `.json.gz`） | 148,365 |
+| `src/lib/init-seed-types.ts` | 2,162 |
+| `src/app/api/admin/init/route.ts` | 975 |
+| `src/app/(dashboard)/admin/init/page.tsx` | 381 |
+| `prisma/seed-snapshots/`（4 个 `.json.gz`） | 148,365 |
 | **合计** | **≈ 242 KB** |
 
 ### 2.2 决定"种子是否完整"的数据文件（通常已在云端）
@@ -84,7 +84,7 @@ python scripts/package_up.py --include-daily   # 额外把 data/daily 打进包�
 | `data/stock_list.csv` | 0.34 MB | 股票名称 | 名称列写空字符串 |
 | `data/derived/` | — | 选股快照缓存 | 由平台自动重建 |
 
-> `platform/prisma/seed-snapshots/daily-factors.json.gz`（9.0 MB / 72.5 万行）
+> `prisma/seed-snapshots/daily-factors.json.gz`（9.0 MB / 72.5 万行）
 > 已随包携带每日因子历史，因此云端初始化后**无需再跑回填**即可直接重训与预测。
 
 依赖未发生变化（`package.json` 仅新增一行测试脚本），**无需安装新依赖**。
@@ -109,18 +109,19 @@ python scripts/package_up.py --include-daily   # 额外把 data/daily 打进包�
 
 ### 3.1 服务器目录布局（硬约束）
 
-初始化与因子流水线用 `path.resolve(process.cwd(), "..")` 定位仓库根，
-因此 `data/` 必须是 `platform/` 的**同级兄弟目录**：
+应用根 == 仓库根（扁平化结构），`data/`、`scripts/` 必须与应用根**平级**：
 
 ```
-/opt/stock/
-├── platform/     ← Up/platform
-├── scripts/      ← Up/scripts（PYTHONPATH 指向这里）
+/opt/stock/            ← 应用根（package.json 在这一层）
+├── src/  prisma/  server.ts  package.json
+├── scripts/      ← PYTHONPATH 指向这里
 ├── data/         ← Up/data + 同步过来的 data/daily
 └── docs/
 ```
 
-只把 `Up/platform` 单独拎过去会导致 `scripts/` 找不到，所有 Python 功能静默失效。
+应用根由 `server.ts` 注入 `APP_ROOT` 环境变量、`src/lib/app-paths.ts` 统一解析，
+与进程启动目录无关；`data/` 或 `scripts/` 缺失会让股票池 / 模型 / 回测步骤显示
+「无源」并跳过，Python 子进程也会静默失效。
 
 ### 3.2 同步 data/daily 的参数语义
 
@@ -128,7 +129,7 @@ python scripts/package_up.py --include-daily   # 额外把 data/daily 打进包�
 脚本内部会自行拼上 `data/daily`：
 
 ```bash
-# ✅ 正确：仓库根（同时包含 platform/ 与 data/ 的那一层）
+# ✅ 正确：仓库根（同时包含 package.json 与 data/ 的那一层）
 bash Up/sync-data.sh user@cloud-host /opt/stock
 
 # ❌ 错误：会得到 /opt/stock/data/data/daily，初始化页提示「无源」
@@ -138,10 +139,7 @@ bash Up/sync-data.sh user@cloud-host /opt/stock/data
 ### 3.3 执行命令
 
 ```bash
-cd /path/to/Stock
-git pull                                   # 拉取到 ffef7bf 或更新版本
-
-cd platform
+cd /opt/stock
 npm ci                                     # 依赖未变，可跳过；切勿带 NODE_ENV=production
 npx prisma generate                        # 生成 Prisma Client
 npx prisma migrate deploy                   # 本次 schema 无变更；全新库必须执行以建 21 张表
@@ -150,15 +148,13 @@ npx next build                             # 见下方"坑 1"
 npm start                                  # tsx server.ts --prod，监听 3855
 ```
 
-若云端不使用 git，而是 rsync/scp 同步文件，请同步第 1 节列出的全部路径，并额外同步两个被修改的文件：
-
-- `platform/package.json`（`test` 脚本新增 `init-seed-calc.smoke.ts`）
-- `platform/src/app/(dashboard)/DashboardShell.tsx`（菜单与页面标题）
+若云端不使用 git，而是 rsync/scp 同步文件，请同步应用根下的全部路径
+（`package.json`、`src/`、`prisma/`、`server.ts`、`scripts/`、`data/`）。
 
 ### 坑 1：`npm run build` 会跑 Python 测试
 
-`platform/package.json` 中 `prebuild = npm run validate`，而 `validate` 包含
-`python ../scripts/realtime_protocol_test.py` 与 `python ../scripts/net_proxy_test.py`。
+`package.json` 中 `prebuild = npm run validate`，而 `validate` 包含
+`python scripts/realtime_protocol_test.py` 与 `python scripts/net_proxy_test.py`。
 **云端若没有 Python，构建会失败。**二选一：
 
 - 先安装 Python 3.10+ 与 `scripts/requirements.txt` 依赖；或
@@ -166,16 +162,16 @@ npm start                                  # tsx server.ts --prod，监听 3855
 
 ### 坑 2：数据目录的相对位置
 
-初始化代码用 `path.resolve(process.cwd(), "..")` 定位仓库根，因此：
+应用根由 `server.ts` 注入的 `APP_ROOT` 决定，因此：
 
-- 必须在 `platform/` 目录下启动服务（`npm start` 的默认行为）；
-- `data/` 必须位于 `platform/` 的**上一级**。
+- `data/` 必须位于应用根的**同一级**（与 `package.json` 平级）；
+- `scripts/` 同样必须与应用根平级（`PYTHONPATH` 指向它）。
 
 否则股票池 / 模型 / 回测三个步骤会显示"无源"并跳过（页面 warnings 会明确说明）。
 
 ### 坑 3：数据库连接与账号
 
-- `platform/.env` 中 `DATABASE_URL` 需指向云端 MySQL（示例：`mysql://user:pass@127.0.0.1:3306/stock_platform`）。
+- 应用根的 `.env` 中 `DATABASE_URL` 需指向云端 MySQL（示例：`mysql://user:pass@127.0.0.1:3306/stock_platform`）。
 - 初始化页面需要 `report:config` 权限才能访问；RBAC 步骤会自动补齐 `admin` / `viewer` 账号的角色与权限关联，**但不会修改已有账号密码**。若云端 admin 账号密码与本地不同，请用云端实际密码登录。
 
 ### 坑 4：`npm ci` 时不要带 `NODE_ENV=production`
@@ -202,13 +198,13 @@ npm 在 `NODE_ENV=production` 下会自动 `--omit=dev`，于是 `tsx`、`typesc
 
 | # | 步骤 | 来源 | 幂等策略 |
 |---|---|---|---|
-| 1 | 账号与权限（RBAC） | `platform/prisma/seed.ts`（内嵌） | 权限/角色 upsert；账号仅在缺失时创建，**不改密码**；补齐缺失的角色权限与用户角色关联 |
+| 1 | 账号与权限（RBAC） | `prisma/seed.ts`（内嵌） | 权限/角色 upsert；账号仅在缺失时创建，**不改密码**；补齐缺失的角色权限与用户角色关联 |
 | 2 | 因子目录 | `seed_factor_catalog.py`（内嵌 39 条） | 已存在则仅更新定义字段，保留 `enabled` 开关与 `createdAt` |
 | 3 | 模型产物 | `data/factor_models/*_metrics.json` | 按版本 upsert；最新版本置 `isActive=1` |
 | 4 | 股票池（Top 1000） | `data/daily/*.parquet` + `data/stock_list.csv` | DuckDB 复刻 `universe.py` 口径；按 `(weekStart, code)` upsert |
 | 5 | 回测结果 | `data/factors/backtest/bt_*/*.parquet` | 按 `runId = <目录>_<策略>` upsert；指标复刻 `backtest.py::_metrics`；**模型版本按运行时点匹配**（历史回测不会被改成当前 active 模型） |
-| 6 | 因子定时任务 | `platform/src/lib/factor-jobs.ts` | 调用 `ensureFactorCrons()`，8 条 Cron 已存在即跳过 |
-| 7 | 采集数据快照 | `platform/prisma/seed-snapshots/*.json.gz` | `skipDuplicates` 仅补齐缺失行，已有行不覆盖（当前 729,719 行） |
+| 6 | 因子定时任务 | `src/lib/factor-jobs.ts` | 调用 `ensureFactorCrons()`，8 条 Cron 已存在即跳过 |
+| 7 | 采集数据快照 | `prisma/seed-snapshots/*.json.gz` | `skipDuplicates` 仅补齐缺失行，已有行不覆盖（当前 729,719 行） |
 
 ### 耗时与并发
 
@@ -291,7 +287,7 @@ curl -s -b /tmp/sp_cookie.txt -X POST http://127.0.0.1:3855/api/admin/init
 python scripts/export_seed_snapshots.py
 ```
 
-输出到 `platform/prisma/seed-snapshots/*.json.gz`（公告 2,818 · 监管 1,472 · 情绪 1 · 因子值 725,428 → 合计 729,719 行，
+输出到 `prisma/seed-snapshots/*.json.gz`（公告 2,818 · 监管 1,472 · 情绪 1 · 因子值 725,428 → 合计 729,719 行，
 压缩后约 9.1 MB），提交并同步到目标机后再执行一次初始化即可补齐。
 
 ### 定时任务不重复

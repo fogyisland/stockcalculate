@@ -2,8 +2,8 @@
 # Phase 6 (backtest product page) end-to-end orchestrator.
 #
 # Sequence (set -e — any failure aborts):
-#   1. npx tsc --noEmit (in platform/)                 — type check
-#   2. npm run build    (in platform/)                 — production build
+#   1. npx tsc --noEmit (in app root/)                 — type check
+#   2. npm run build    (in app root/)                 — production build
 #   3. dev-server readiness check (restart if stale)   — see §3 below
 #   4. 12-item curl acceptance matrix                  — see §4 below
 #   5. bash scripts/e2e-phase11.sh                     — Phase 11 regression
@@ -59,13 +59,13 @@ expect_http() {
 # 1. TypeScript check
 # --------------------------------------------------------------------------
 phase "1/5 tsc --noEmit" \
-  bash -c "cd platform && npx tsc --noEmit"
+  bash -c "cd . && npx tsc --noEmit"
 
 # --------------------------------------------------------------------------
 # 2. Next.js production build
 # --------------------------------------------------------------------------
 phase "2/5 next build" \
-  bash -c "cd platform && npm run build"
+  bash -c "cd . && npm run build"
 
 # --------------------------------------------------------------------------
 # 3. Dev server readiness — always restart after prod build
@@ -102,9 +102,9 @@ phase "3/5 dev server (kill stale + restart)" \
     kill_port_holder 3855
     sleep 3
     # clear stale .next cache so dev rebuilds cleanly
-    rm -rf platform/.next/cache 2>/dev/null || true
+    rm -rf .next/cache 2>/dev/null || true
     # start fresh dev server in background, fully detached
-    cd platform
+    cd .
     nohup npm run dev >/tmp/phase6-dev.log 2>&1 &
     DEV_PID=$!
     disown 2>/dev/null || true

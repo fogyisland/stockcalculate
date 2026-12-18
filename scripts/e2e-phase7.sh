@@ -2,8 +2,8 @@
 # Phase 7 (factor analysis) end-to-end orchestrator.
 #
 # Sequence:
-#   1. npx tsc --noEmit (in platform/)         — type check
-#   2. npm run build    (in platform/)         — production build
+#   1. npx tsc --noEmit (in app root/)         — type check
+#   2. npm run build    (in app root/)         — production build
 #   3. dev-server readiness (kill stale + restart) — see §3 below
 #   4. 12-item curl acceptance matrix          — see §4 below
 #   5. bash scripts/e2e-phase11.sh             — Phase 11 regression
@@ -14,7 +14,7 @@
 # the curl matrix (§3 below) regardless of whether `pgrep` shows one.
 #
 # Phase 7 specifics:
-#   - Seed credentials are `admin` / `viewer` (per platform/prisma/seed.ts:55,77).
+#   - Seed credentials are `admin` / `viewer` (per prisma/seed.ts:55,77).
 #     NOT `Admin909217` / `View909217` (those are MySQL root passwords).
 #   - The 12-item matrix is browser-free where possible; visual checks
 #     for /admin/factors sub-pages are logged as SKIP (manual browser).
@@ -69,13 +69,13 @@ expect_http() {
 # 1. TypeScript check
 # --------------------------------------------------------------------------
 phase "1/5 tsc --noEmit" \
-  bash -c "cd platform && npx tsc --noEmit"
+  bash -c "cd . && npx tsc --noEmit"
 
 # --------------------------------------------------------------------------
 # 2. Next.js production build
 # --------------------------------------------------------------------------
 phase "2/5 next build" \
-  bash -c "cd platform && npm run build"
+  bash -c "cd . && npm run build"
 
 # --------------------------------------------------------------------------
 # 3. Dev server readiness — always restart after prod build
@@ -115,9 +115,9 @@ phase "3/5 dev server (kill stale + restart)" \
     kill_port_holder 3855
     sleep 3
     # clear stale .next cache so dev rebuilds cleanly
-    rm -rf platform/.next/cache 2>/dev/null || true
+    rm -rf .next/cache 2>/dev/null || true
     # start fresh dev server in background, fully detached
-    cd platform
+    cd .
     nohup env PORT=3855 npm run dev >/tmp/p7-dev.log 2>&1 &
     DEV_PID=$!
     disown 2>/dev/null || true
@@ -151,7 +151,7 @@ phase "3/5 dev server (kill stale + restart)" \
 note "Step 4/5: refresh cookies"
 rm -f "$COOKIE_ADMIN" "$COOKIE_VIEWER"
 
-# Login admin (seed credential: admin / admin — per platform/prisma/seed.ts:55).
+# Login admin (seed credential: admin / admin — per prisma/seed.ts:55).
 # Use --data-binary with a here-doc-style @- file to avoid Git-Bash UTF-8
 # truncation; this JSON has no CJK so -d would also be safe, but we
 # keep --data-binary for consistency with the rest of the project.

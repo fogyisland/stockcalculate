@@ -26,7 +26,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 from factor_pipeline.db import query  # noqa: E402
 
-OUTPUT_DIR = REPO_ROOT / "platform" / "prisma" / "seed-snapshots"
+OUTPUT_DIR = REPO_ROOT / "prisma" / "seed-snapshots"
 
 SNAPSHOTS: list[tuple[str, str]] = [
     (

@@ -1,0 +1,53 @@
+{
+  "name": "stock-platform",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "tsx server.ts --dev",
+    "build": "next build",
+    "start": "tsx server.ts --prod",
+    "prisma:generate": "prisma generate",
+    "prisma:migrate": "prisma migrate dev",
+    "prisma:seed": "tsx prisma/seed.ts",
+    "tsc": "tsc --noEmit",
+    "lint": "eslint . --cache",
+    "test": "tsx --test src/lib/meihua/__tests__/divine.smoke.ts src/lib/meihua/__tests__/industry-element.smoke.ts src/lib/__tests__/realtime-daemon.smoke.ts src/lib/__tests__/network-settings.smoke.ts src/lib/__tests__/tail-log.smoke.ts src/lib/__tests__/auth-cache.smoke.ts src/lib/__tests__/init-seed-calc.smoke.ts src/lib/__tests__/datetime-format.smoke.ts && python scripts/realtime_protocol_test.py && python scripts/net_proxy_test.py",
+    "validate": "npm run lint && npm run tsc && npm test",
+    "prebuild": "npm run validate",
+    "dev:all": "npm run dev"
+  },
+  "prisma": {
+    "seed": "tsx prisma/seed.ts"
+  },
+  "dependencies": {
+    "@ant-design/icons": "^5.5.0",
+    "@ant-design/nextjs-registry": "^1.0.0",
+    "@ant-design/v5-patch-for-react-19": "^1.0.3",
+    "@duckdb/node-api": "^1.2.1-alpha.16",
+    "@prisma/client": "^5.22.0",
+    "antd": "^5.21.0",
+    "bcryptjs": "^2.4.3",
+    "cron-parser": "^5.8.1",
+    "dayjs": "^1.11.13",
+    "echarts": "^5.5.0",
+    "echarts-for-react": "^3.0.2",
+    "next": "^15.1.11",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "ws": "^8.18.0",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/bcryptjs": "^2.4.6",
+    "@types/node": "^22.9.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@types/ws": "^8.5.10",
+    "concurrently": "^10.0.4",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "^15.1.11",
+    "prisma": "^5.22.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.6.3"
+  }
+}

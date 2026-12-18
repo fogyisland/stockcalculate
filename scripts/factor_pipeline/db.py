@@ -25,7 +25,7 @@ def _load_db_cfg() -> dict:
     if password is None:
         db_url = os.environ.get("DATABASE_URL", "")
         if not db_url:
-            env_file = Path(__file__).resolve().parents[2] / "platform" / ".env"
+            env_file = Path(__file__).resolve().parents[2] / ".env"
             if env_file.is_file():
                 for line in env_file.read_text(encoding="utf-8").splitlines():
                     s = line.strip()

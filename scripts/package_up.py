@@ -8,12 +8,20 @@ anything is written to the bundle — per the project rule "生成部署包" and
 
 What lands in the bundle
 ------------------------
-    Up/platform/              platform source (no node_modules / .next / .env)
-    Up/scripts/               python factor pipeline + report fonts
-    Up/docs/                  cloud deployment & data initialization guide
+The bundle root *is* the app root (the app was flattened out of ``platform/``
+into the repo root), so unpacking it on the server gives a ready-to-build
+application directory:
+
+    Up/package.json            deps + scripts (package-lock.json alongside)
+    Up/server.ts               unified entrypoint (port 3855)
+    Up/src/                    Next.js pages & APIs
+    Up/prisma/                 schema + migrations + seed snapshots (*.json.gz)
+    Up/scripts/                python factor pipeline + report fonts
+    Up/docs/                   cloud deployment & data initialization guide
     Up/data/stock_list.csv    stock name table
     Up/data/factor_models/    model artefacts + metrics sidecars
     Up/data/factors/backtest/ backtest detail/trade parquet files
+    Up/*.py                    root-level ops scripts (collection / proxy / audit)
     Up/sync-data.sh|.ps1      helpers to push data/daily (1.2 GiB, not bundled)
     Up/README.md              bundle overview + deploy steps
     Up/MANIFEST.txt           file inventory with sizes
@@ -36,18 +44,30 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_OUTPUT = REPO_ROOT / "Up"
 
-PLATFORM_IGNORE = [
+# 应用根 = 仓库根。打包时把应用根整体复制到部署包根，���下列顶层目录/文件
+# 单独处理（Python 脚本、文档、数据资产），其余（src/ prisma/ package.json 等）
+# 原样带出。
+APP_EXCLUDE_TOP_DIRS = {
+    "data",       # 数据资产单独拷贝
+    "docs",       # 部署文档单独拷贝
+    "scripts",    # Python 脚本单独拷贝
+    "Up",         # 部署包自身（必须排除，否则递归拷贝）
+    ".git",
+    ".localdb",   # 本地 MySQL 实例
+    ".superpowers",
+    ".claude",
+}
+APP_EXCLUDE_TOP_FILES = {
+    ".env",       # 密钥不随包分发
+    ".env.local",
+}
+APP_EXCLUDE_ANY_NAMES = {
     "node_modules",
     ".next",
-    ".next-*",
+    "__pycache__",
     ".eslintcache",
     "tsconfig.tsbuildinfo",
-    "cookies-*.txt",
-    ".env",
-    ".env.local",
-    "__pycache__",
-    "*.pyc",
-]
+}
 SCRIPTS_IGNORE = ["__pycache__", "*.pyc"]
 ROOT_PY_IGNORE = ["__pycache__", "*.pyc"]
 
@@ -71,8 +91,7 @@ def human_size(num_bytes: float) -> str:
 
 
 def run_quality_gate() -> None:
-    """Run lint + type-check + unit tests in platform/ before packaging."""
-    platform = REPO_ROOT / "platform"
+    """Run lint + type-check + unit tests at the app root before packaging."""
     npm = shutil.which("npm") or shutil.which("npm.cmd")
     if not npm:
         raise SystemExit("[package_up] 未找到 npm，无法执行质量门禁")
@@ -86,8 +105,8 @@ def run_quality_gate() -> None:
         [npm, "test"],
     ]
     for command in steps:
-        print(f"\n[package_up] $ {' '.join(command)}  (cwd=platform)")
-        result = subprocess.run(command, cwd=platform, check=False)
+        print(f"\n[package_up] $ {' '.join(command)}  (cwd=app root)")
+        result = subprocess.run(command, cwd=REPO_ROOT, check=False)
         if result.returncode != 0:
             raise SystemExit(
                 f"[package_up] 质量门禁失败：{' '.join(command)} "
@@ -131,6 +150,44 @@ def collect_files(root: Path) -> list[Path]:
     return sorted(p for p in root.rglob("*") if p.is_file())
 
 
+def copy_app_root(src: Path, dst: Path) -> None:
+    """Copy the application root into the bundle root.
+
+    The app root *is* the repo root after flattening (``package.json`` /
+    ``src/`` / ``prisma/`` / ``scripts/`` / ``data/`` all live on one level),
+    so the bundle root is the app root too.
+
+    Exclusion rules are path-aware on purpose: ``src/app/(dashboard)/data/``
+    is a Next.js route folder named ``data`` and must not be dropped by a
+    basename rule.
+    """
+    src = src.resolve()
+
+    def _ignore(directory: str, names: list[str]) -> set[str]:
+        rel_dir = Path(directory).relative_to(src).as_posix()
+        if rel_dir == ".":
+            rel_dir = ""
+        ignored: set[str] = set()
+        for name in names:
+            if rel_dir == "":
+                if name in APP_EXCLUDE_TOP_DIRS or name in APP_EXCLUDE_TOP_FILES:
+                    ignored.add(name)
+                    continue
+                if name.endswith(".py") or name.endswith(".pyc"):
+                    ignored.add(name)
+                    continue
+                if name.startswith("cookies-") and name.endswith(".txt"):
+                    ignored.add(name)
+                    continue
+            if name in APP_EXCLUDE_ANY_NAMES or name.startswith(".next-"):
+                ignored.add(name)
+            elif name.endswith(".pyc"):
+                ignored.add(name)
+        return ignored
+
+    shutil.copytree(src, dst, ignore=_ignore, dirs_exist_ok=True)
+
+
 def write_readme(output: Path, commit: str, file_count: int, size_bytes: int) -> None:
     daily_rel = "data/daily"
     readme = f"""# 云端部署包（Up/）
@@ -141,23 +198,28 @@ def write_readme(output: Path, commit: str, file_count: int, size_bytes: int) ->
 
 ## 1. 包内容
 
+部署包根目录 **就是应用根目录**（`package.json` 在这里），整体铺开后可直接
+`cd /opt/stock && npm ci`：
+
 ```
 Up/
-├── platform/               平台源码（不含 node_modules / .next / .env）
-│   ├── src/                Next.js 页面与 API（含新增 /admin/init 数据初始化）
-│   ├── prisma/             schema + migrations + seed 快照（*.json.gz）
-│   ├── server.ts           统一入口（3855：页面 + API + /realtime/ws + /healthz）
-│   └── package.json        依赖与脚本（新增 init-seed-calc 冒烟测试）
-├── scripts/                Python 因子流水线与报告字体（NotoSansSC-Regular.ttf）
-├── docs/                   cloud-deploy-and-data-init.md（部署与初始化指南）
-├── data/                   已随包携带的数据资产
-│   ├── stock_list.csv      股票名称表
-│   ├── factor_models/      模型产物与 metrics sidecar
-│   └── factors/backtest/   回测明细与成交 parquet
-├── sync-data.sh / .ps1    单独同步 data/daily（1.2 GiB）的脚本
-├── README.md               本文件
-└── MANIFEST.txt            文件清单与体积
+├── package.json              依赖与脚本（package-lock.json 一同带出）
+├── server.ts                 统一入口（3855：页面 + API + /realtime/ws + /healthz）
+├── src/                      Next.js 页面与 API（含 /admin/init 数据初始化）
+├── prisma/                   schema + migrations + seed 快照（*.json.gz）
+├── scripts/                  Python 因子流水线与报告字体（NotoSansSC-Regular.ttf）
+├── docs/                     cloud-deploy-and-data-init.md（部署与初始化指南）
+├── data/                     已随包携带的数据资产
+│   ├── stock_list.csv        股票名称表
+│   ├── factor_models/        模型产物与 metrics sidecar
+│   └── factors/backtest/     回测明细与成交 parquet
+├── *.py                      根级运维脚本（采集 / 代理 / 巡检）
+├── sync-data.sh / .ps1       单独同步 data/daily（1.2 GiB）的脚本
+├── README.md                 本文件
+└── MANIFEST.txt              文件清单与体积
 ```
+
+不含 `node_modules/`、`.next/`、`.env`（本地密钥与构建产物不进包）。
 
 ## 2. 服务器前置条件
 
@@ -179,23 +241,23 @@ Up/
 
 ### 服务器目录布局（硬约束）
 
-初始化与因子流水线用 `path.resolve(process.cwd(), "..")` 定位仓库根，
-因此 `data/` 必须是 `platform/` 的**同级兄弟目录**，整体铺开为：
+应用根 == 仓库根，`data/`、`scripts/` 必须与应用根**平级**：
 
 ```
-/opt/stock/
-├── platform/     ← Up/platform
-├── scripts/      ← Up/scripts（PYTHONPATH 指向这里）
-├── data/         ← Up/data + 同步过来的 data/daily
+/opt/stock/            ← 应用根（package.json 在这一层）
+├── src/  prisma/  server.ts  package.json
+├── scripts/          ← PYTHONPATH 指向这里
+├── data/             ← Up/data + 同步过来的 data/daily
 └── docs/
 ```
 
-只把 `Up/platform` 单独拎过去会导致 `scripts/` 找不到，所有 Python 功能静默失效。
+`data/` 或 `scripts/` 缺失会让股票池 / 模型 / 回测步骤显示「无源」并跳过，
+Python 子进程也会静默失效。
 
 ## 3. 部署步骤（服务器只构建与运行，不做校验）
 
 ```bash
-cd /opt/stock/platform
+cd /opt/stock
 npm ci                      # 依赖未变，已装过可跳过；切勿带 NODE_ENV=production
 npx prisma generate         # 生成 Prisma Client
 npx prisma migrate deploy   # 全新库必须执行；已有库 schema 未变可跳过
@@ -217,7 +279,7 @@ powershell -ExecutionPolicy Bypass -File sync-data.ps1 user@cloud-host C:\\opt\\
 ```
 
 > 脚本内部会把 `data/daily` 拼在参数之后（`$REMOTE/data/daily`），所以参数必须传
-> **仓库根**（即同时包含 `platform/` 与 `data/` 的那一层）。传成 `/opt/stock/data`
+> **仓库根**（即包含 `package.json` 与 `data/` 的那一层）。传成 `/opt/stock/data`
 > 会得到 `/opt/stock/data/data/daily`，初始化页会提示「无源」。
 
 `{daily_rel}` 是日线 parquet（股票池 Top 1000 的唯一来源）。
@@ -235,12 +297,12 @@ powershell -ExecutionPolicy Bypass -File sync-data.ps1 user@cloud-host C:\\opt\\
 
 ## 6. 注意事项
 
-- `platform/.env` 未随包携带，请在服务器上自行创建（至少包含 `DATABASE_URL` 与
+- `.env` 未随包携带，请在服务器上自行创建于应用根（至少包含 `DATABASE_URL` 与
   `SESSION_SECRET`）；
 - 初始化不会覆盖已有账号密码与已有业务数据；
 - `session` / `collectionlog` / `userwatchlist` 属运行态数据，`prediction` /
   `factoranalysisrun` / `gubaPost` 当前无种子源，这 6 类不会初始化；
-- 一键部署（rsync + 远端构建/迁移/启动）见仓库 `scripts/deploy_up.sh`。
+- 一键部署（rsync + 远端构建/迁移/启动）见 `scripts/deploy_up.sh`。
 """
     (output / "README.md").write_text(readme, encoding="utf-8")
 
@@ -252,7 +314,7 @@ def write_sync_scripts(output: Path) -> None:
 # Usage: bash sync-data.sh <user@host> <remote-repo-root>
 #
 # <remote-repo-root> is the directory on the remote host that will contain
-# platform/ and data/ (e.g. /opt/stock) -- NOT the data directory itself.
+# package.json and data/ (e.g. /opt/stock) -- NOT the data directory itself.
 # The script appends "data/daily" to it, so passing /opt/stock/data would
 # create /opt/stock/data/data/daily and the init page would report "no source".
 set -euo pipefail
@@ -276,7 +338,7 @@ echo "done"
     Push the daily parquet store (not bundled in Up/) to the cloud host.
 .DESCRIPTION
     <RemoteRepoRoot> is the directory on the remote host that will contain
-    platform/ and data/ (e.g. C:\\opt\\stock) -- NOT the data directory itself.
+    package.json and data/ (e.g. C:\\opt\\stock) -- NOT the data directory itself.
     The script appends "data\\daily" to it, so passing C:\\opt\\stock\\data
     would create C:\\opt\\stock\\data\\data\\daily and the init page would
     report "no source".
@@ -359,7 +421,7 @@ def main() -> int:
         shutil.rmtree(output)
     output.mkdir(parents=True, exist_ok=True)
 
-    copy_tree(REPO_ROOT / "platform", output / "platform", PLATFORM_IGNORE)
+    copy_app_root(REPO_ROOT, output)
     copy_tree(REPO_ROOT / "scripts", output / "scripts", SCRIPTS_IGNORE)
     for root_py in sorted(REPO_ROOT.glob("*.py")):
         if any(root_py.match(pattern) for pattern in ROOT_PY_IGNORE):

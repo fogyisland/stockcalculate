@@ -2,8 +2,8 @@
 # Phase 11 T10 end-to-end orchestrator.
 #
 # Sequence (set -e — any failure aborts):
-#   1. npx tsc --noEmit (in platform/)           — type check
-#   2. npm run build    (in platform/)           — production build
+#   1. npx tsc --noEmit (in app root/)           — type check
+#   2. npm run build    (in app root/)           — production build
 #   3. python scripts/factor_pipeline/e2e.py     — 12-item acceptance
 #   4. bash scripts/e2e-phase10b.sh              — backward compatibility
 #
@@ -43,13 +43,13 @@ phase() {
 
 #--- 1. TypeScript check --------------------------------------------------
 phase "1/4 tsc --noEmit" \
-  bash -c "cd platform && npx tsc --noEmit"
+  bash -c "cd . && npx tsc --noEmit"
 
 #--- 2. Next.js production build -----------------------------------------
 # May take minutes on first run; allow up to 10 min for the build itself
 # (the Bash tool timeout is set per-invocation, not per-phase).
 phase "2/4 next build" \
-  bash -c "cd platform && npm run build"
+  bash -c "cd . && npm run build"
 
 #--- 3. Phase 11 Python acceptance ---------------------------------------
 phase "3/4 Phase 11 12-item acceptance" \

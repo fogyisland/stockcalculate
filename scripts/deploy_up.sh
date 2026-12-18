@@ -5,9 +5,11 @@
 # 用法：
 #   bash scripts/deploy_up.sh <user@host> <remote-repo-root> [选项]
 #
-#   <remote-repo-root>  远端仓库根目录（同时包含 platform/ 与 data/ 的那一层），
-#                        例如 /opt/stock。注意脚本内部会自己拼 data/daily，
-#                        所以不要传 /opt/stock/data。
+#   <remote-repo-root>  远端应用根目录（包含 package.json 与 data/ 的那一层），
+#                        例如 /opt/stock。部署包根目录即应用根，解包后可直接
+#                        `cd /opt/stock && npm ci`。
+#                        注意脚本内部会自己拼 data/daily，所以不要传
+#                        /opt/stock/data。
 #
 # 选项：
 #   --bundle <dir>      部署包目录，默认 <仓库>/Up
@@ -78,8 +80,9 @@ done
 # ---------------------------------------------------------------------------
 [ -d "$BUNDLE" ] || fail "部署包目录不存在：$BUNDLE（先运行 python scripts/package_up.py 生成）"
 [ -f "$BUNDLE/MANIFEST.txt" ] || fail "部署包缺少 MANIFEST.txt：$BUNDLE 不是有效的部署包"
-[ -d "$BUNDLE/platform" ] || fail "部署包缺少 platform/：$BUNDLE"
+[ -d "$BUNDLE/src" ] || fail "部署包缺少 src/：$BUNDLE"
 [ -d "$BUNDLE/scripts" ] || fail "部署包缺少 scripts/：$BUNDLE"
+[ -f "$BUNDLE/package.json" ] || fail "部署包缺少 package.json：$BUNDLE"
 
 case "$REMOTE_ROOT" in
   */data|*/data/) fail "远端根目录不能以 /data 结尾（脚本会自动拼 data/daily）：$REMOTE_ROOT" ;;
@@ -97,14 +100,14 @@ log "目标　：${REMOTE}:${REMOTE_ROOT}  端口 ${PORT}  服务 ${SERVICE}"
 # ---------------------------------------------------------------------------
 RSYNC_EXCLUDES=(
   --exclude '/data/daily/'
-  --exclude '/platform/node_modules/'
-  --exclude '/platform/.next/'
-  --exclude '/platform/.next-*/'
-  --exclude '/platform/.env'
-  --exclude '/platform/.env.local'
-  --exclude '/platform/.eslintcache'
-  --exclude '/platform/tsconfig.tsbuildinfo'
-  --exclude '/platform/cookies-*.txt'
+  --exclude '/node_modules/'
+  --exclude '/.next/'
+  --exclude '/.next-*/'
+  --exclude '/.env'
+  --exclude '/.env.local'
+  --exclude '/.eslintcache'
+  --exclude '/tsconfig.tsbuildinfo'
+  --exclude '/cookies-*.txt'
   --exclude '__pycache__/'
   --exclude '*.pyc'
 )
@@ -157,11 +160,11 @@ SERVICE="$3"
 SKIP_BUILD="$4"
 DO_RESTART="$5"
 
-cd "$ROOT/platform"
+cd "$ROOT"
 
 if [ ! -f .env ]; then
-  echo "[remote] 缺少 $ROOT/platform/.env" >&2
-  echo "[remote] 至少需要 DATABASE_URL 与 SESSION_SECRET，参考 platform/.env.example" >&2
+  echo "[remote] 缺少 $ROOT/.env" >&2
+  echo "[remote] 至少需要 DATABASE_URL 与 SESSION_SECRET，参考 .env.example" >&2
   exit 1
 fi
 
