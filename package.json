@@ -9,6 +9,7 @@
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:seed": "tsx prisma/seed.ts",
+    "seed:if-empty": "tsx prisma/seed-if-empty.ts",
     "tsc": "tsc --noEmit",
     "lint": "eslint . --cache",
     "test": "tsx --test src/lib/meihua/__tests__/divine.smoke.ts src/lib/meihua/__tests__/industry-element.smoke.ts src/lib/__tests__/realtime-daemon.smoke.ts src/lib/__tests__/network-settings.smoke.ts src/lib/__tests__/tail-log.smoke.ts src/lib/__tests__/auth-cache.smoke.ts src/lib/__tests__/init-seed-calc.smoke.ts src/lib/__tests__/datetime-format.smoke.ts && python scripts/realtime_protocol_test.py && python scripts/net_proxy_test.py",

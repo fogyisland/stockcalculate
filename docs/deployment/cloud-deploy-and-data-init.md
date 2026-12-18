@@ -20,7 +20,7 @@ python scripts/package_up.py --include-daily   # 额外把 data/daily 打进包�
 | `Up/`锛堝簲鐢ㄦ牴锛歱ackage.json / src/ / prisma/锛?| 平台源码（不含 `node_modules` / `.next` / `.env`） | 1.4 MB |
 | `Up/scripts/` | Python 因子流水线 + 报告字体 `NotoSansSC-Regular.ttf` | 18.2 MB |
 | `Up/docs/` | 本文档副本 `cloud-deploy-and-data-init.md` | 12 KB |
-| `Up/data/` | `stock_list.csv` + `factor_models/` + `factors/backtest/` | 4.8 MB |
+| `Up/data/` | `stock_list.csv/.parquet` + `factor_models/` + `factors/backtest/` + `adjust_factors/` + 分钟线样本 | ~14 MB |
 | `Up/prisma/seed-snapshots/` | 采集数据快照（含 72.5 万行每日因子值） | 9.1 MB |
 | `Up/sync-data.sh` / `.ps1` | 单独同步 `data/daily`（1.2 GiB，未随包携带） | < 1 KB |
 | `Up/README.md` / `MANIFEST.txt` | 包说明与逐文件体积清单 | ~26 KB |
@@ -81,7 +81,9 @@ python scripts/package_up.py --include-daily   # 额外把 data/daily 打进包�
 | `data/daily/`（4,599 个 parquet） | 1.18 GiB | 股票池 Top 1000 + 每日因子回填 | 股票池步骤显示"无源"并跳过；重训无法产出模型 |
 | `data/factor_models/`（`.cbm` + `_metrics.json`） | 8.0 MB | 模型产物登记（现为 v1 + v2 两版） | 模型步骤跳过 |
 | `data/factors/backtest/bt_*` | 0.4 MB | 40 条回测结果 | 回测步骤跳过 |
-| `data/stock_list.csv` | 0.34 MB | 股票名称 | 名称列写空字符串 |
+| `data/stock_list.csv` / `.parquet` | 0.5 MB | 股票名称；parquet 是数据接口硬依赖 | csv 缺失名称列写空；parquet 缺失全部数据接口不可用（已随包） |
+| `data/adjust_factors/` | 5.7 MB | qfq/hfq 复权 K线 | 缺失时静默退化为不复权（已随包） |
+| `data/minute_5m/` `minute_10m/` | 1.5 MB | 分钟图样本 | 缺失时分钟接口返回空数组（已随包） |
 | `data/derived/` | — | 选股快照缓存 | 由平台自动重建 |
 
 > `prisma/seed-snapshots/daily-factors.json.gz`（9.0 MB / 72.5 万行）
@@ -143,10 +145,15 @@ cd /opt/stock
 npm ci                                     # 依赖未变，可跳过；切勿带 NODE_ENV=production
 npx prisma generate                        # 生成 Prisma Client
 npx prisma migrate deploy                   # 本次 schema 无变更；全新库必须执行以建 21 张表
+npm run seed:if-empty                      # 空库创建默认账号；已有账号完全跳过（不改密码）
 
 npx next build                             # 见下方"坑 1"
 npm start                                  # tsx server.ts --prod，监听 3855
 ```
+
+> **首登死锁提示**：全新库 `migrate deploy` 只建表不建账号，而 `/admin/init`
+> 需要登录后才能访问。必须先执行 `npm run seed:if-empty`（空库时创建
+> admin/admin、viewer/viewer），登录后立即在「个人中心」修改默认密码。
 
 若云端不使用 git，而是 rsync/scp 同步文件，请同步应用根下的全部路径
 （`package.json`、`src/`、`prisma/`、`server.ts`、`scripts/`、`data/`）。

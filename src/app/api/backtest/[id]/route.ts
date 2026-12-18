@@ -14,7 +14,8 @@ export const runtime = "nodejs";
  *
  * Looks up the run by runId, enforces ownership (returns 404, not 403, on
  * mismatch so we don't leak run existence to non-owners), then reads the
- * trade-by-trade parquet at `detailPath` and assembles the detail DTO.
+ * trade-by-trade parquet at `<detailPath minus .parquet>_trades.parquet`
+ * and assembles the detail DTO.
  *
  * Corrections vs. the original brief:
  *   - session uses `id`, not `userId`; admin override uses
@@ -40,7 +41,10 @@ export const GET = apiHandler<{ id: string }>(async (
 
   const row = await prisma.backtestRun.findUnique({ where: { runId } });
   const isAdmin = session.permissions.includes("report:config");
-  if (!row || (row.userId !== session.id && !isAdmin)) {
+  // userId = null marks system-seeded shared history (init page); everyone
+  // may open those. Personal runs remain owner-or-admin only.
+  const isSharedRun = row?.userId === null;
+  if (!row || (!isSharedRun && row.userId !== session.id && !isAdmin)) {
     // 404 (not 403) on ownership mismatch — don't leak existence to outsiders.
     throw new NotFoundError("run not found or not accessible");
   }
@@ -82,12 +86,18 @@ function parseStrategy(runId: string): string {
  * Read the trades parquet for a run. Returns [] on any failure so the detail
  * page never 500s — Phase 6 housekeeping may legitimately produce runs whose
  * parquet has been archived away, and the frontend renders gracefully.
+ *
+ * `detailPath` points at the daily-PnL summary (`<sid>.parquet`, columns
+ * date/strategy/daily_pnl/...); the actual trade rows live in the sibling
+ * `<sid>_trades.parquet` (entry_date/exit_date/code/side/ret/...). Reading
+ * trade columns from the summary file silently yielded zero trades.
  */
 async function readTradesParquet(detailPath: string | null): Promise<TradeRow[]> {
   if (!detailPath) return [];
-  const absPath = path.isAbsolute(detailPath)
-    ? detailPath
-    : path.join(process.cwd(), detailPath);
+  const tradesPath = detailPath.replace(/\.parquet$/, "_trades.parquet");
+  const absPath = path.isAbsolute(tradesPath)
+    ? tradesPath
+    : path.join(process.cwd(), tradesPath);
   try {
     await fs.access(absPath);
   } catch {
@@ -98,24 +108,28 @@ async function readTradesParquet(detailPath: string | null): Promise<TradeRow[]>
     const conn = await instance.connect();
     try {
       const escaped = absPath.replace(/\\/g, "/").replace(/'/g, "''");
+      // Skip rows (skip_reason) carry ret = NaN — exclude them. exit_date is
+      // the T+1 settlement date the return belongs to; entry_date is the
+      // decision date. probaStrong is not persisted in the trades parquet.
       const reader = await conn.runAndReadAll(
-        `SELECT tradeDate, code, side, ret, probaStrong
+        `SELECT exit_date, entry_date, code, side, ret
          FROM read_parquet('${escaped}')
-         ORDER BY tradeDate, code`,
+         WHERE ret IS NOT NULL AND NOT isnan(ret)
+         ORDER BY exit_date, code`,
       );
       const rows = reader.getRowObjects() as Array<{
-        tradeDate: unknown;
+        exit_date: unknown;
+        entry_date: unknown;
         code: unknown;
         side: unknown;
         ret: unknown;
-        probaStrong: unknown;
       }>;
       return rows.map((r) => ({
-        tradeDate: stringifyDate(r.tradeDate),
+        tradeDate: stringifyDate(r.exit_date) || stringifyDate(r.entry_date),
         code: String(r.code),
         side: Number(r.side),
         ret: Number(r.ret),
-        probaStrong: r.probaStrong == null ? null : Number(r.probaStrong),
+        probaStrong: null,
       }));
     } finally {
       try {
@@ -125,7 +139,7 @@ async function readTradesParquet(detailPath: string | null): Promise<TradeRow[]>
       }
     }
   } catch (e) {
-    console.warn(`[backtest detail] parquet read failed for ${detailPath}:`, e);
+    console.warn(`[backtest detail] parquet read failed for ${tradesPath}:`, e);
     return [];
   }
 }

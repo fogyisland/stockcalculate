@@ -45,14 +45,17 @@ export const GET = apiHandler(async (req: NextRequest) => {
   const page = Math.max(Number.isFinite(rawPage) ? Math.trunc(rawPage) : 1, 1);
   const skip = (page - 1) * limit;
 
+  // System-seeded runs (init page rebuilds them with userId = null) are
+  // shared history visible to every user; personal runs stay owner-scoped.
+  const visibility = { OR: [{ userId: session.id }, { userId: null }] };
   const [runs, total] = await Promise.all([
     prisma.backtestRun.findMany({
-      where: { userId: session.id },
+      where: visibility,
       orderBy: { createdAt: "desc" },
       skip,
       take: limit,
     }),
-    prisma.backtestRun.count({ where: { userId: session.id } }),
+    prisma.backtestRun.count({ where: visibility }),
   ]);
 
   const items = await Promise.all(
@@ -89,18 +92,17 @@ function parseStrategy(runId: string): string {
 }
 
 /**
- * Count rows in a parquet file via DuckDB. Returns 0 if the path is null,
- * the file is missing, or DuckDB fails to read it — this keeps the list
- * endpoint robust against partial / orphaned backtest output.
+ * Count actual trades for a run via DuckDB. `detailPath` points at the
+ * daily-PnL summary (`<sid>.parquet`); the trade rows live in the sibling
+ * `<sid>_trades.parquet`. Skip rows carry ret = NaN and are excluded.
+ * Returns 0 if the path is null, the file is missing, or DuckDB fails to
+ * read it — this keeps the list endpoint robust against partial / orphaned
+ * backtest output.
  */
 async function countParquetRows(detailPath: string | null): Promise<number> {
   if (!detailPath) return 0;
-  // Phase 6 T1 stored `detailPath` as an absolute path (Python's `str(Path)` on
-  // Windows yields e.g. `E:\\...\\<sid>.parquet`); future invocations might
-  // store a repo-relative path. `path.isAbsolute` distinguishes the two on
-  // both Windows and POSIX — using `path.join(cwd, abs)` would NOT strip the
-  // absolute prefix on Windows and would yield a malformed double-rooted path.
-  const absPath = path.isAbsolute(detailPath) ? detailPath : path.join(process.cwd(), detailPath);
+  const tradesPath = detailPath.replace(/\.parquet$/, "_trades.parquet");
+  const absPath = path.isAbsolute(tradesPath) ? tradesPath : path.join(process.cwd(), tradesPath);
   try {
     await fs.access(absPath);
   } catch {
@@ -110,14 +112,15 @@ async function countParquetRows(detailPath: string | null): Promise<number> {
     return await dataService.withReadConnection(async (conn) => {
       const escaped = absPath.replace(/\\/g, "/").replace(/'/g, "''");
       const reader = await conn.runAndReadAll(
-        `SELECT COUNT(*)::BIGINT AS n FROM read_parquet('${escaped}')`,
+        `SELECT COUNT(*)::BIGINT AS n FROM read_parquet('${escaped}')
+         WHERE ret IS NOT NULL AND NOT isnan(ret)`,
       );
       const rows = reader.getRowObjects() as Array<{ n: bigint | number }>;
       const n = rows[0]?.n ?? 0;
       return Number(n);
     });
   } catch (e) {
-    console.warn(`[backtest list] parquet count failed for ${detailPath}:`, e);
+    console.warn(`[backtest list] parquet count failed for ${tradesPath}:`, e);
     return 0;
   }
 }

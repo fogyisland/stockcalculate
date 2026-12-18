@@ -183,6 +183,11 @@ fi
 echo "[remote] prisma migrate deploy"
 npx prisma migrate deploy
 
+# 全新库没有任何账号，而 /admin/init 需要登录后才能访问（鸡生蛋）。
+# 空库时创建默认账号（admin/admin、viewer/viewer）；已有账号则完全跳过。
+echo "[remote] seed:if-empty"
+npm run seed:if-empty
+
 if [ "$DO_RESTART" = "1" ]; then
   echo "[remote] 重启服务 ${SERVICE}"
   if command -v systemctl >/dev/null 2>&1 &&

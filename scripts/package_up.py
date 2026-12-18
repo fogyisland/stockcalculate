@@ -72,10 +72,20 @@ SCRIPTS_IGNORE = ["__pycache__", "*.pyc"]
 ROOT_PY_IGNORE = ["__pycache__", "*.pyc"]
 
 # Data assets that are small enough to ship inside the bundle.
-BUNDLED_DATA_FILES = [Path("data") / "stock_list.csv"]
+# stock_list.parquet is REQUIRED: DataService.doInit() creates a DuckDB view
+# over it and every data API fails without it (the csv alone is not enough).
+BUNDLED_DATA_FILES = [
+    Path("data") / "stock_list.csv",
+    Path("data") / "stock_list.parquet",
+]
 BUNDLED_DATA_DIRS = [
     Path("data") / "factor_models",
     Path("data") / "factors" / "backtest",
+    # 复权因子（~6 MB）：缺失时 qfq/hfq K线会静默退化为不复权。
+    Path("data") / "adjust_factors",
+    # 分钟线样本（~1.5 MB）：缺失时分钟图返回空数组。
+    Path("data") / "minute_5m",
+    Path("data") / "minute_10m",
 ]
 
 # Data assets that are too large for the bundle; synced separately.
@@ -210,9 +220,11 @@ Up/
 ├── scripts/                  Python 因子流水线与报告字体（NotoSansSC-Regular.ttf）
 ├── docs/                     cloud-deploy-and-data-init.md（部署与初始化指南）
 ├── data/                     已随包携带的数据资产
-│   ├── stock_list.csv        股票名称表
+│   ├── stock_list.csv/.parquet  股票名称表（parquet 为数据接口硬依赖）
 │   ├── factor_models/        模型产物与 metrics sidecar
-│   └── factors/backtest/     回测明细与成交 parquet
+│   ├── factors/backtest/     回测明细与成交 parquet
+│   ├── adjust_factors/       复权因子（qfq/hfq K线依赖）
+│   └── minute_5m/ minute_10m/ 分钟线样本
 ├── *.py                      根级运维脚本（采集 / 代理 / 巡检）
 ├── sync-data.sh / .ps1       单独同步 data/daily（1.2 GiB）的脚本
 ├── README.md                 本文件
@@ -261,9 +273,14 @@ cd /opt/stock
 npm ci                      # 依赖未变，已装过可跳过；切勿带 NODE_ENV=production
 npx prisma generate         # 生成 Prisma Client
 npx prisma migrate deploy   # 全新库必须执行；已有库 schema 未变可跳过
+npm run seed:if-empty       # 空库创建默认账号 admin/admin、viewer/viewer；已有账号跳过
 npx next build              # 注意：不要用 npm run build（prebuild 需要 Python）
 npm start                   # 监听 3855
 ```
+
+> **首登**：全新库 `migrate deploy` 只建表不建账号，而 `/admin/init` 需要登录后
+> 才能访问 —— 必须先跑 `npm run seed:if-empty`（或 `npx prisma db seed`），
+> 用 admin/admin 登录后立即在「个人中心」改密。
 
 > `npm run build` 的 prebuild 会执行 `npm run validate`，其中包含两个 Python
 > 测试；服务器没有 Python 时请改用 `npx next build`。
@@ -302,7 +319,9 @@ powershell -ExecutionPolicy Bypass -File sync-data.ps1 user@cloud-host C:\\opt\\
 - 初始化不会覆盖已有账号密码与已有业务数据；
 - `session` / `collectionlog` / `userwatchlist` 属运行态数据，`prediction` /
   `factoranalysisrun` / `gubaPost` 当前无种子源，这 6 类不会初始化；
-- 一键部署（rsync + 远端构建/迁移/启动）见 `scripts/deploy_up.sh`。
+- 预测页在首次 `predict` 前为空属正常：初始化后可在「预测管理 → 触发操作」
+  手动执行一次 predict，或等收盘后 17:00 的 Cron 自动产出；
+- 一键部署（rsync + 远端构建/迁移/播种/启动）见 `scripts/deploy_up.sh`。
 """
     (output / "README.md").write_text(readme, encoding="utf-8")
 
