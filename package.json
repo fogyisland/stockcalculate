@@ -15,7 +15,6 @@
     "lint": "eslint . --cache",
     "test": "tsx --test src/lib/meihua/__tests__/divine.smoke.ts src/lib/meihua/__tests__/industry-element.smoke.ts src/lib/__tests__/realtime-daemon.smoke.ts src/lib/__tests__/network-settings.smoke.ts src/lib/__tests__/tail-log.smoke.ts src/lib/__tests__/auth-cache.smoke.ts src/lib/__tests__/init-seed-calc.smoke.ts src/lib/__tests__/datetime-format.smoke.ts && python scripts/realtime_protocol_test.py && python scripts/net_proxy_test.py",
     "validate": "npm run lint && npm run tsc && npm test",
-    "prebuild": "npm run validate",
     "dev:all": "npm run dev"
   },
   "prisma": {
@@ -31,13 +30,13 @@
     "bcryptjs": "^2.4.3",
     "cron-parser": "^5.8.1",
     "dayjs": "^1.11.13",
-    "echarts": "^5.5.0",
+    "echarts": "^6.1.0",
     "echarts-for-react": "^3.0.2",
-    "next": "^15.1.11",
+    "next": "^15.5.31",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "ws": "^8.18.0",
-    "zod": "^3.23.8"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",
@@ -51,5 +50,8 @@
     "prisma": "^5.22.0",
     "tsx": "^4.19.2",
     "typescript": "^5.6.3"
+  },
+  "overrides": {
+    "postcss": "^8.5.35"
   }
 }

@@ -334,7 +334,7 @@ npm ci                      # 依赖未变，已装过可跳过；切勿带 NODE
 npx prisma generate         # 生成 Prisma Client
 npx prisma migrate deploy   # 全新库必须执行；已有库 schema 未变可跳过
 npm run seed:if-empty       # 空库创建默认账号 admin/admin、viewer/viewer；已有账号跳过
-npx next build              # 注意：不要用 npm run build（prebuild 需要 Python）
+npm run build               # 只做 next build（服务器不跑 lint/tsc/test）
 npm run start:prod           # 生产启动，端口显式固定 3855（等价于 npm start）
 ```
 
@@ -342,8 +342,9 @@ npm run start:prod           # 生产启动，端口显式固定 3855（等价�
 > 才能访问 —— 必须先跑 `npm run seed:if-empty`（或 `npx prisma db seed`），
 > 用 admin/admin 登录后立即在「个人中心」改密。
 
-> `npm run build` 的 prebuild 会执行 `npm run validate`，其中包含两个 Python
-> 测试；服务器没有 Python 时请改用 `npx next build`。
+> **质量门禁只在本地跑**：`npm run build` 不再挂 `prebuild`，服务器端只构建与
+> 运行；lint + tsc + test 由 `python scripts/package_up.py` 在生成部署包之前
+> 强制执行（任一失败即禁止打包）。
 
 ## 4. 同步 {daily_rel}（体积大，未随包携带）
 

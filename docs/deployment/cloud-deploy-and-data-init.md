@@ -147,7 +147,7 @@ npx prisma generate                        # 生成 Prisma Client
 npx prisma migrate deploy                   # 本次 schema 无变更；全新库必须执行以建 21 张表
 npm run seed:if-empty                      # 空库创建默认账号；已有账号完全跳过（不改密码）
 
-npx next build                             # 见下方"坑 1"
+npm run build                              # 只做 next build，服务器端不跑质量校验
 npm run start:prod                        # tsx server.ts --prod --port 3855（端口显式固定）
 ```
 
@@ -161,14 +161,24 @@ npm run start:prod                        # tsx server.ts --prod --port 3855（�
 若云端不使用 git，而是 rsync/scp 同步文件，请同步应用根下的全部路径
 （`package.json`、`src/`、`prisma/`、`server.ts`、`scripts/`、`data/`）。
 
-### 坑 1：`npm run build` 会跑 Python 测试
+### 坑 1：服务器端不要跑质量校验（已从 build 链路移除）
 
-`package.json` 中 `prebuild = npm run validate`，而 `validate` 包含
-`python scripts/realtime_protocol_test.py` 与 `python scripts/net_proxy_test.py`。
-**云端若没有 Python，构建会失败。**二选一：
+`package.json` 早期把 `prebuild = npm run validate` 挂在 `build` 上，导致服务器
+`npm run build` 会连带跑 ESLint 与两个 Python 测试，在云端（尤其用 pnpm 安装、
+依赖版本与 lockfile 漂移时）直接失败，例如：
 
-- 先安装 Python 3.10+ 与 `scripts/requirements.txt` 依赖；或
-- 直接用 `npx next build` 绕过 prebuild（服务器端只负责构建与启动，不做质量校验）。
+```
+Error: Cannot read config file: .../eslint-config-next/index.js
+Error: Failed to patch ESLint because the calling module was not recognized.
+```
+
+现已移除 `prebuild`：`npm run build` 只做 `next build`。质量门禁
+（lint + tsc + test）由本地 `python scripts/package_up.py` 在**生成部署包之前**
+强制执行，任一失败即禁止打包 —— 符合「质量验证在本地完成，服务器只负责运行」。
+
+> 服务器端仍需 Python 3.10+ 与 `scripts/requirements.txt`：行情守护进程、因子
+> 流水线、报告生成、因子分析接口都以子进程调用 Python。这里说的是**构建期**
+> 不再依赖 Python。
 
 ### 坑 2：数据目录的相对位置
 
@@ -187,8 +197,40 @@ npm run start:prod                        # tsx server.ts --prod --port 3855（�
 ### 坑 4：`npm ci` 时不要带 `NODE_ENV=production`
 
 npm 在 `NODE_ENV=production` 下会自动 `--omit=dev`，于是 `tsx`、`typescript`、
-`prisma` CLI 装不上——`npm start`（`tsx server.ts --prod`）立即崩溃，`next build`
-的类型检查也无法完成。`NODE_ENV=production` 只在**运行**阶段设置。
+`prisma` CLI 装不上——`npm run start:prod`（`tsx server.ts --prod --port 3855`）
+立即崩溃，`next build` 的类型检查也无法完成。`NODE_ENV=production` 只在**运行**
+阶段设置。
+
+### 坑 5：必须用 `npm ci` 装依赖，不要用 pnpm
+
+服务器日志里出现 `node_modules/.pnpm/eslint-config-next@15.5.31_...` 说明依赖是
+用 **pnpm** 装的：它不读 `package-lock.json`，按 `^` 范围解析到最新版本，于是
+`eslint-config-next` 从锁定的 `15.1.11` 漂到 `15.5.31`，并与
+`@rushstack/eslint-patch` 冲突（"Failed to patch ESLint because the calling
+module was not recognized"）。这类漂移同样会让 `next` / `postcss` / `sharp` 等
+安全补丁版本失效。
+
+```bash
+rm -rf node_modules            # 清掉 pnpm 布局
+NODE_ENV=development npm ci --include=dev   # 严格按 package-lock.json 安装
+npm audit                      # 期望：found 0 vulnerabilities
+```
+
+### 依赖安全基线（2026-12-18 审计后）
+
+`npm audit` 期望 **0 vulnerabilities**。当前关键版本：
+
+| 包 | 版本 | 说明 |
+|---|---|---|
+| `next` | 15.5.31 | 15.x 最后一个安全补丁分支（修复多项 RCE / 缓存投毒） |
+| `postcss` | 8.5.35 | 通过 `overrides` 强制，绕开 next 传递依赖的旧版 |
+| `ws` | 8.23.3 | 修复自动 pong 内存耗尽 DoS |
+| `sharp` | 0.35.6 | libvips / libheif / librsvg CVE |
+| `source-map-js` | 1.3.0 | 事件循环 DoS |
+| `semver` | 7.8.6 | ReDoS |
+| `zod` | 4.6.7 | 越界集合校验内存耗尽（登录接口 schema 已验证兼容） |
+| `echarts` | 6.1.0 | XSS（`echarts-for-react` peer 已允许 ^6） |
+| `concurrently` | 10.1.0 | 传递依赖 `shell-quote` 命令注入 |
 
 ---
 
