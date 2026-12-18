@@ -294,8 +294,9 @@ export class JobManager {
     // scripts/ and is invoked via ``python -m factor_pipeline``; for
     // that import to resolve we must put ``scripts/`` on PYTHONPATH.
     // Other scripts (generate_report.py, batch_fetch_adjust_factors.py,
-    // download_*.py) live at the top of REPO_ROOT and are resolved by
-    // absolute path, so the extra PYTHONPATH entry is harmless.
+    // download_*.py) are resolved relative to the spawn cwd, which is
+    // pinned to REPO_ROOT (the app root) below -- so the extra PYTHONPATH
+    // entry is harmless.
     // Re-read the platform-wide proxy per spawn so admin changes apply to the
     // next job without restarting the Node server. Report jobs follow the
     // "report" scope toggle; all other collection jobs follow "collection".

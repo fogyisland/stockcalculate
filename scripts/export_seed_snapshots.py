@@ -11,7 +11,7 @@ Usage:
     python scripts/export_seed_snapshots.py
 
 Output:
-    platform/prisma/seed-snapshots/*.json.gz
+    prisma/seed-snapshots/*.json.gz
 """
 from __future__ import annotations
 

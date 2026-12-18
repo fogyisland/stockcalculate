@@ -28,10 +28,11 @@ export const runtime = "nodejs";
  *                 IDs.
  *
  *   `tradeCount` — derived by counting rows in the parquet at `detailPath`.
- *                  `detailPath` is a repo-relative string like
- *                  `data/factors/backtest/<dir>/<sid>.parquet`; we resolve it
- *                  against `process.cwd()` and run a one-shot `COUNT(*)`
- *                  via DuckDB. A missing/unreadable file or a null
+ *                  `detailPath` is stored as an absolute path by the factor
+ *                  pipeline; legacy rows may hold a repo-relative string like
+ *                  `data/factors/backtest/<dir>/<sid>.parquet`, which we
+ *                  resolve against the app root. Either way we run a one-shot
+ *                  `COUNT(*)` via DuckDB. A missing/unreadable file or a null
  *                  `detailPath` yields 0 so the list endpoint never 500s on
  *                  a side-effect of Phase 6 housekeeping.
  */

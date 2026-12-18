@@ -84,8 +84,12 @@ class ProxyConfig:
 
 
 def log(message: str) -> None:
-    """统一日志前缀；输出保持 ASCII，避免 Windows 重定向时乱码。"""
-    print(f"[net_proxy] {message}", flush=True)
+    """统一日志前缀；输出到 stderr，避免污染 stdout 的机器可读结果。
+
+    stdout 会被调用方当作结构化输出解析（例如 factor_pipeline 的 JSON +
+    STATUS=ok），日志必须走 stderr，否则 JSON.parse 会失败。
+    """
+    print(f"[net_proxy] {message}", file=sys.stderr, flush=True)
 
 
 def parse_proxy_url(raw: str) -> ProxyConfig:

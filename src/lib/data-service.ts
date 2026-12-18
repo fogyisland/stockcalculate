@@ -651,11 +651,12 @@ export class DataService {
     if (!sortField) throw new Error(`invalid sort field: ${sort.field}`);
     const sortDir = sort.dir === "DESC" ? "DESC" : "ASC";
 
-    // Glob relative to the app root (`E:/ToolDevelop/Stock`).
-    // `[0-9]*.parquet` matches every daily code file but skips `_progress.parquet`,
-    // which lives in the same directory and has a different schema.
-    const dailyGlob = "../data/daily/[0-9]*.parquet";
-    const stockListPath = "../data/stock_list.parquet";
+    // Absolute globs (DuckDB resolves relative paths against the process cwd,
+    // which is not the data directory). `[0-9]*.parquet` matches every daily
+    // code file but skips `_progress.parquet`, which lives in the same
+    // directory and has a different schema.
+    const dailyGlob = sqlPath(path.join(DATA_DIR, "daily", "[0-9]*.parquet"));
+    const stockListPath = sqlPath(path.join(DATA_DIR, "stock_list.parquet"));
 
     const conditions: string[] = [];
     const params: SqlParam[] = [];
@@ -870,7 +871,7 @@ export class DataService {
 
     // Legacy fallback: Glob every daily code file, skip _progress.parquet
     // (different schema).
-    const dailyGlob = "../data/daily/[0-9]*.parquet";
+    const dailyGlob = sqlPath(path.join(DATA_DIR, "daily", "[0-9]*.parquet"));
     const sql = `
       SELECT regexp_replace(code, '^[a-z]+\\.', '') AS code
       FROM read_parquet('${dailyGlob}')
@@ -946,7 +947,7 @@ export class DataService {
     void ensureScreenerSnapshotFresh("latest-daily-date without snapshot");
 
     await this.ensureReady();
-    const dailyGlob = "../data/daily/[0-9]*.parquet";
+    const dailyGlob = sqlPath(path.join(DATA_DIR, "daily", "[0-9]*.parquet"));
     const rows = await this.withReadConnection(async (conn) => {
       const reader = await conn.runAndReadAll(
         `SELECT CAST(MAX(date) AS VARCHAR) AS last FROM read_parquet('${dailyGlob}')`
