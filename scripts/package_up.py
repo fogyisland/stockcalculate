@@ -38,6 +38,8 @@ import argparse
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -68,8 +70,13 @@ APP_EXCLUDE_ANY_NAMES = {
     ".eslintcache",
     "tsconfig.tsbuildinfo",
 }
-SCRIPTS_IGNORE = ["__pycache__", "*.pyc"]
+SCRIPTS_IGNORE = ["__pycache__", "*.pyc", "*.baiduyun.*"]
 ROOT_PY_IGNORE = ["__pycache__", "*.pyc"]
+
+# 百度网盘同步客户端会在被同步目录里生成/删除瞬时文件
+# （`<name>.baiduyun.uploading.cfg`）。仓库根在网盘同步范围内，所以这些文件
+# 可能在打包过程中随时出现或消失 —— 清单阶段必须既跳过它们，也容忍中途消失。
+TRANSIENT_NAME_MARKERS = (".baiduyun.",)
 
 # Data assets that are small enough to ship inside the bundle.
 # stock_list.parquet is REQUIRED: DataService.doInit() creates a DuckDB view
@@ -147,6 +154,31 @@ def copy_tree(src: Path, dst: Path, ignore: list[str]) -> None:
     shutil.copytree(src, dst, ignore=shutil.ignore_patterns(*ignore), dirs_exist_ok=True)
 
 
+def clear_output(output: Path, attempts: int = 6, delay: float = 3.0) -> None:
+    """Remove the previous bundle, retrying around transient Windows locks.
+
+    The repo lives inside a Baidu netdisk sync scope; its indexer holds short
+    lived handles on freshly written files, so a single `rmtree` can fail with
+    WinError 32 even though nothing is really using the bundle.
+    """
+    last_error: OSError | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            shutil.rmtree(output)
+            return
+        except PermissionError as exc:
+            last_error = exc
+            print(
+                f"[package_up] 清空旧包被占用（第 {attempt}/{attempts} 次）：{exc.filename}，"
+                f"{delay:.0f}s 后重试"
+            )
+            time.sleep(delay)
+    raise SystemExit(
+        f"[package_up] 无法清空 {output}：{last_error}\n"
+        "请关闭网盘同步/杀毒索引后重试。"
+    )
+
+
 def copy_file(src: Path, dst: Path) -> bool:
     if not src.exists():
         print(f"[package_up] 跳过缺失文件：{src.relative_to(REPO_ROOT)}")
@@ -156,8 +188,33 @@ def copy_file(src: Path, dst: Path) -> bool:
     return True
 
 
+def is_transient(path: Path) -> bool:
+    return any(marker in path.name for marker in TRANSIENT_NAME_MARKERS)
+
+
 def collect_files(root: Path) -> list[Path]:
-    return sorted(p for p in root.rglob("*") if p.is_file())
+    return sorted(p for p in root.rglob("*") if p.is_file() and not is_transient(p))
+
+
+def total_size(paths: list[Path]) -> int:
+    """Sum sizes, tolerating files the netdisk client deletes mid-scan."""
+    total = 0
+    for path in paths:
+        try:
+            total += path.stat().st_size
+        except FileNotFoundError:
+            continue
+    return total
+
+
+def purge_transient(root: Path) -> None:
+    """Delete netdisk transient files that landed inside the bundle."""
+    for path in root.rglob("*"):
+        if path.is_file() and is_transient(path):
+            try:
+                path.unlink()
+            except OSError:
+                pass
 
 
 def copy_app_root(src: Path, dst: Path) -> None:
@@ -192,6 +249,9 @@ def copy_app_root(src: Path, dst: Path) -> None:
             if name in APP_EXCLUDE_ANY_NAMES or name.startswith(".next-"):
                 ignored.add(name)
             elif name.endswith(".pyc"):
+                ignored.add(name)
+            elif ".baiduyun." in name:
+                # 百度网盘同步客户端的瞬时临时文件（*.baiduyun.uploading.cfg）
                 ignored.add(name)
         return ignored
 
@@ -399,7 +459,11 @@ def write_manifest(output: Path, commit: str) -> None:
     for path in collect_files(output):
         if path.name == "MANIFEST.txt":
             continue
-        size = path.stat().st_size
+        try:
+            size = path.stat().st_size
+        except FileNotFoundError:
+            # 网盘客户端在扫描期间删除了瞬时文件 —— 忽略即可。
+            continue
         total += size
         lines.append(f"{size:>12}  {path.relative_to(output).as_posix()}")
     lines.append("-" * 72)
@@ -407,6 +471,39 @@ def write_manifest(output: Path, commit: str) -> None:
     lines.append("")
     lines.append("未包含：data/daily（1.2 GiB，使用 sync-data.sh / sync-data.ps1 单独同步）")
     (output / "MANIFEST.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def preserve_user_archives(output: Path) -> list[tuple[Path, Path]]:
+    """Move user-made archives out of the bundle before it is wiped.
+
+    `Up/` is cleared wholesale on every run, which silently destroyed a
+    hand-made `Up.rar` once. Anything the user dropped in there is parked in a
+    temp dir and restored after packaging.
+    """
+    if not output.exists():
+        return []
+    parked: list[tuple[Path, Path]] = []
+    for path in sorted(output.glob("*.rar")) + sorted(output.glob("*.zip")):
+        if not path.is_file():
+            continue
+        target = Path(tempfile.mkdtemp(prefix="package_up_keep_")) / path.name
+        try:
+            shutil.move(str(path), str(target))
+            parked.append((target, path))
+            print(f"[package_up] 暂存用户压缩包：{path.name}")
+        except OSError as exc:
+            print(f"[package_up] 无法暂存 {path.name}：{exc}")
+    return parked
+
+
+def restore_user_archives(parked: list[tuple[Path, Path]]) -> None:
+    for source, destination in parked:
+        try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(source), str(destination))
+            print(f"[package_up] 已还原用户压缩包：{destination.name}")
+        except OSError as exc:
+            print(f"[package_up] 还原失败 {destination.name}：{exc}")
 
 
 def main() -> int:
@@ -437,7 +534,10 @@ def main() -> int:
 
     if output.exists():
         print(f"[package_up] 清空旧包 {output}")
-        shutil.rmtree(output)
+        parked = preserve_user_archives(output)
+        clear_output(output)
+    else:
+        parked = []
     output.mkdir(parents=True, exist_ok=True)
 
     copy_app_root(REPO_ROOT, output)
@@ -455,11 +555,11 @@ def main() -> int:
     for relative in BUNDLED_DATA_FILES:
         copy_file(REPO_ROOT / relative, output / relative)
     for relative in BUNDLED_DATA_DIRS:
-        copy_tree(REPO_ROOT / relative, output / relative, ["__pycache__", "*.pyc"])
+        copy_tree(REPO_ROOT / relative, output / relative, ["__pycache__", "*.pyc", "*.baiduyun.*"])
 
     if args.include_daily:
         for relative in EXTERNAL_DATA_DIRS:
-            copy_tree(REPO_ROOT / relative, output / relative, ["__pycache__", "*.pyc"])
+            copy_tree(REPO_ROOT / relative, output / relative, ["__pycache__", "*.pyc", "*.baiduyun.*"])
     else:
         for relative in EXTERNAL_DATA_DIRS:
             placeholder = output / relative / "README.md"
@@ -475,18 +575,21 @@ def main() -> int:
 
     write_sync_scripts(output)
 
+    purge_transient(output)
     commit = git_commit()
     files = collect_files(output)
-    total = sum(path.stat().st_size for path in files)
+    total = total_size(files)
     write_readme(output, commit, len(files), total)
     write_manifest(output, commit)
 
     files = collect_files(output)
-    total = sum(path.stat().st_size for path in files)
+    total = total_size(files)
     print(
         f"\n[package_up] 部署包已生成：{output} "
         f"（{len(files)} 个文件，{human_size(total)}，commit {commit}）"
     )
+    # 放在最后：用户压缩包不属于包内容，不进 MANIFEST / 文件数统计。
+    restore_user_archives(parked)
     return 0
 
 
