@@ -335,7 +335,7 @@ npx prisma generate         # 生成 Prisma Client
 npx prisma migrate deploy   # 全新库必须执行；已有库 schema 未变可跳过
 npm run seed:if-empty       # 空库创建默认账号 admin/admin、viewer/viewer；已有账号跳过
 npx next build              # 注意：不要用 npm run build（prebuild 需要 Python）
-npm start                   # 监听 3855
+npm run start:prod           # 生产启动，端口显式固定 3855（等价于 npm start）
 ```
 
 > **首登**：全新库 `migrate deploy` 只建表不建账号，而 `/admin/init` 需要登录后

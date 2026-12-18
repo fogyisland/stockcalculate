@@ -148,8 +148,11 @@ npx prisma migrate deploy                   # 本次 schema 无变更；全新�
 npm run seed:if-empty                      # 空库创建默认账号；已有账号完全跳过（不改密码）
 
 npx next build                             # 见下方"坑 1"
-npm start                                  # tsx server.ts --prod，监听 3855
+npm run start:prod                        # tsx server.ts --prod --port 3855（端口显式固定）
 ```
+
+> `npm run start:prod` 与 `npm start` 等价（都是生产模式），区别是前者用
+> `--port 3855` 显式钉住端口，不依赖环境变量 `PORT`，Windows / Linux 行为一致。
 
 > **首登死锁提示**：全新库 `migrate deploy` 只建表不建账号，而 `/admin/init`
 > 需要登录后才能访问。必须先执行 `npm run seed:if-empty`（空库时创建

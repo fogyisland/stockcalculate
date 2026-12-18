@@ -197,7 +197,7 @@ if [ "$DO_RESTART" = "1" ]; then
     echo "[remote] 未找到 systemd 单元 ${SERVICE}.service，改为 nohup 后台启动"
     pkill -f "tsx server.ts" 2>/dev/null || true
     sleep 1
-    nohup npm start >"/tmp/${SERVICE}.log" 2>&1 &
+    nohup npm run start:prod >"/tmp/${SERVICE}.log" 2>&1 &
   fi
 else
   echo "[remote] 按要求跳过重启"

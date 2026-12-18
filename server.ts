@@ -8,6 +8,10 @@
  *
  * 说明：9002 被同机其他项目（E:\ToolDevelop\Stockbouns）的 Next 应用占用，
  * 因此不再单独开实时端口，所有页面与服务统一走 PORT（默认 3855）。
+ *
+ * 端口解析顺序：`--port 3855` / `--port=3855` / `-p 3855` > 环境变量 PORT >
+ * 默认 3855。命令行走参数是为了让 `npm run start:prod` 在 Windows 与 Linux 上
+ * 表现一致（不依赖 `PORT=3855 ...` 这种 POSIX 专属写法）。
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "http";
 import { parse } from "url";
@@ -25,7 +29,44 @@ const isProd =
 const dev = !isProd;
 Object.assign(process.env, { NODE_ENV: dev ? "development" : "production" });
 
-const port = Number(process.env.PORT ?? 3855);
+const DEFAULT_PORT = 3855;
+
+/** Parse a port string, rejecting anything outside 1..65535 (no silent fallback). */
+function parsePort(raw: string | undefined, source: string): number | null {
+  if (raw === undefined || raw.trim() === "") return null;
+  const parsed = Number(raw.trim());
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+    throw new Error(`[server] ${source} 不是合法端口（1-65535）：${raw}`);
+  }
+  return parsed;
+}
+
+/**
+ * Read `--port 3855` / `--port=3855` / `-p 3855` from argv. A CLI flag wins over
+ * `process.env.PORT` so `npm run start:prod` pins the port without depending on
+ * shell-specific env syntax (works identically on Windows and Linux).
+ */
+function portFromArgv(argv: string[]): number | null {
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === "--port" || arg === "-p") {
+      const value = parsePort(argv[index + 1], arg);
+      if (value === null) throw new Error(`[server] ${arg} 缺少端口值`);
+      return value;
+    }
+    if (arg.startsWith("--port=")) {
+      const value = parsePort(arg.slice("--port=".length), "--port");
+      if (value === null) throw new Error("[server] --port= 缺少端口值");
+      return value;
+    }
+  }
+  return null;
+}
+
+const port =
+  portFromArgv(process.argv.slice(2)) ??
+  parsePort(process.env.PORT, "PORT") ??
+  DEFAULT_PORT;
 const hostname = process.env.HOST ?? "0.0.0.0";
 
 function describeError(err: unknown): string {
