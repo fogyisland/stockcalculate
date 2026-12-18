@@ -1,5 +1,5 @@
 /**
- * Paths exposed under the unified app port (default 9001).
+ * Paths exposed under the unified app port (default 3855).
  *
  * All browser-facing services share the same origin as Next.js; realtime is
  * mounted under virtual directories instead of a dedicated port.

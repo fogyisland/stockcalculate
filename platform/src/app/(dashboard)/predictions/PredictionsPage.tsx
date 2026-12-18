@@ -1,7 +1,9 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, Button, Card, Input, Space, Table, Tag, Typography } from "antd";
+import { Alert, Button, Card, DatePicker, Input, Table, Tag } from "antd";
+import { ReloadOutlined } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
+import type { Dayjs } from "dayjs";
 import Link from "next/link";
 import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 
@@ -50,20 +52,19 @@ export function PredictionsPage() {
   const [rows, setRows] = useState<PredictionRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [limit, setLimit] = useState<string>("50");
+  const [selectedDate, setSelectedDate] = useState<Dayjs | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tradeDate, setTradeDate] = useState<string | null>(null);
   const requestSeqRef = useRef(0);
 
-  const load = useCallback(async (lim: number) => {
+  const load = useCallback(async (lim: number, dateStr?: string) => {
     const seq = ++requestSeqRef.current;
     setLoading(true);
     setError(null);
     try {
-      // No `date` param — the API serves the newest trade date that has
-      // predictions (the predict cron runs after the close, so "today" is
-      // often not populated yet). A date picker would hit the same route
-      // with `?date=YYYYMMDD`.
-      const r = await fetch(`/api/predictions?limit=${lim}`, { cache: "no-store" });
+      const qs = new URLSearchParams({ limit: String(lim) });
+      if (dateStr) qs.set("date", dateStr);
+      const r = await fetch(`/api/predictions?${qs.toString()}`, { cache: "no-store" });
       const d = (await r.json().catch(() => ({}))) as PredictResponse;
       if (seq !== requestSeqRef.current) return;
       if (!r.ok) {
@@ -82,14 +83,15 @@ export function PredictionsPage() {
 
   // 输入防抖，避免每次按键都发起请求。
   useEffect(() => {
+    const dateStr = selectedDate ? selectedDate.format("YYYYMMDD") : undefined;
     const timer = window.setTimeout(() => {
-      void load(normalizeLimit(limit));
+      void load(normalizeLimit(limit), dateStr);
     }, 400);
     return () => {
       window.clearTimeout(timer);
       requestSeqRef.current += 1;
     };
-  }, [limit, load]);
+  }, [limit, selectedDate, load]);
 
   const columns: ColumnsType<PredictionRow> = [
     {
@@ -109,43 +111,49 @@ export function PredictionsPage() {
     {
       title: "强势概率",
       dataIndex: "probaStrong",
-      width: 100,
-      render: (n: number) => formatPct(n),
+      width: 104,
+      align: "right",
+      render: (n: number) => <span className="tabular-num text-up" style={{ fontWeight: 600 }}>{formatPct(n)}</span>,
       sorter: (a, b) => a.probaStrong - b.probaStrong,
       defaultSortOrder: "descend",
     },
     {
       title: "中性概率",
       dataIndex: "probaMid",
-      width: 100,
-      render: (n: number) => formatPct(n),
+      width: 104,
+      align: "right",
+      render: (n: number) => <span className="tabular-num">{formatPct(n)}</span>,
     },
     {
       title: "弱势概率",
       dataIndex: "probaWeak",
-      width: 100,
-      render: (n: number) => formatPct(n),
+      width: 104,
+      align: "right",
+      render: (n: number) => <span className="tabular-num text-down">{formatPct(n)}</span>,
     },
     {
       title: "模型版本",
       dataIndex: "modelVersion",
       width: 140,
+      render: (v: string) => <span className="mono-cell">{v}</span>,
     },
     {
       title: "交易日",
       dataIndex: "tradeDate",
       width: 110,
+      render: (v: string) => <span className="mono-cell">{v}</span>,
     },
   ];
 
   return (
-    <Space direction="vertical" style={{ width: "100%" }} size="middle">
-      <Space style={{ justifyContent: "space-between", width: "100%" }} wrap>
-        <Typography.Title level={3} style={{ margin: 0 }}>
-          预测结果
-        </Typography.Title>
-        <Space>
-          {tradeDate ? <Tag color="blue">交易日 {tradeDate}</Tag> : null}
+    <div className="page-stack">
+      <div className="page-head">
+        <div>
+          <h1 className="page-title">预测结果</h1>
+          <p className="page-subtitle">按强势概率排序的每日模型预测信号，点击代码查看历史预测与因子归因</p>
+        </div>
+        <div className="page-head-actions">
+          {tradeDate ? <span className="date-chip">交易日 {tradeDate}</span> : null}
           <Input
             type="number"
             value={limit}
@@ -157,18 +165,27 @@ export function PredictionsPage() {
             placeholder="条数 1-200"
             aria-label="显示条数"
           />
+          <DatePicker
+            value={selectedDate}
+            onChange={(d) => setSelectedDate(d)}
+            format="YYYY-MM-DD"
+            placeholder="最新交易日"
+            allowClear
+            aria-label="预测日期"
+          />
           <Button
+            icon={<ReloadOutlined />}
             loading={loading}
             onClick={() => {
               const normalized = normalizeLimit(limit);
               setLimit(String(normalized));
-              void load(normalized);
+              void load(normalized, selectedDate ? selectedDate.format("YYYYMMDD") : undefined);
             }}
           >
             刷新
           </Button>
-        </Space>
-      </Space>
+        </div>
+      </div>
 
       {error ? (
         <Alert
@@ -177,7 +194,13 @@ export function PredictionsPage() {
           message="预测结果加载失败"
           description={error}
           action={
-            <Button size="small" loading={loading} onClick={() => void load(normalizeLimit(limit))}>
+            <Button
+              size="small"
+              loading={loading}
+              onClick={() =>
+                void load(normalizeLimit(limit), selectedDate ? selectedDate.format("YYYYMMDD") : undefined)
+              }
+            >
               重试
             </Button>
           }
@@ -201,15 +224,12 @@ export function PredictionsPage() {
               "加载失败，请重试"
             ) : (
               <span>
-                暂无预测数据。预测在每日收盘后由流水线生成；可点击「刷新」拉取最新结果，
-                或前往
-                <Link href="/admin/predictions/operations">触发操作</Link>
-                手动重跑训练。
+                暂无预测数据。预测在每日收盘后由流水线生成，可点击「刷新」或切换日期查看历史结果。
               </span>
             ),
           }}
         />
       </Card>
-    </Space>
+    </div>
   );
 }

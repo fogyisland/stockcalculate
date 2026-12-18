@@ -116,7 +116,7 @@ export async function getCachedUserBySessionId(
       where: { id: sessionId },
       include: { user: true },
     });
-    if (!session || session.expiresAt <= new Date()) return null;
+    if (!session || session.expiresAt <= new Date() || session.user.isActive === false) return null;
     if (expectedUserId !== undefined && session.userId !== expectedUserId) return null;
     const identity = await getCachedUserPermissions(prisma, session.userId);
     return {

@@ -1,4 +1,4 @@
-"""公告关键词分类:基于 jieba 分词 + 关键词映射。
+"""公告关键词分类:基于关键词映射。
 
 Used by ingest.ingest_announcements() to label an A-share disclosure as one of
 reduction / earnings / acquisition / investigation / repurchase / other with a
@@ -9,7 +9,6 @@ classifying a T-day announcement as ``positive`` only matters if it's available
 by T's 15:00 close, which ingest_enforces separately by filtering on
 ``ann_time >= T 15:30``.
 """
-import jieba
 
 RULES = {
     "reduction": ["减持", "拟减持", "减持计划", "减持股份"],

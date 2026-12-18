@@ -38,17 +38,26 @@ def list_codes() -> list[str]:
     return sorted(set(codes))
 
 
-def market_for(code: str) -> str:
-    df = pd.read_parquet(STOCK_LIST)
-    row = df[df["code"].astype(str).str.zfill(6) == code]
-    if not row.empty:
-        m = row.iloc[0]["market"]
+def _load_market_map() -> dict[str, str]:
+    if not STOCK_LIST.is_file():
+        return {}
+    df = pd.read_parquet(STOCK_LIST, columns=["code", "market"])
+    out: dict[str, str] = {}
+    for _, row in df.iterrows():
+        c = str(row["code"]).zfill(6)
+        m = row["market"]
         if m == "上交所":
-            return "sh"
-        if m == "深交所":
-            return "sz"
-        if m == "北交所":
-            return "bj"
+            out[c] = "sh"
+        elif m == "深交所":
+            out[c] = "sz"
+        elif m == "北交所":
+            out[c] = "bj"
+    return out
+
+
+def market_for(code: str, market_map: dict[str, str] | None = None) -> str:
+    if market_map and code in market_map:
+        return market_map[code]
     # fallback heuristic
     if code.startswith(("60", "68", "90", "11", "13", "5")):
         return "sh"
@@ -59,11 +68,11 @@ def market_for(code: str) -> str:
     return "sh"
 
 
-def fetch_one(lg, code: str) -> tuple[bool, str]:
+def fetch_one(lg, code: str, market_map: dict[str, str] | None = None) -> tuple[bool, str]:
     out_file = ADJ_DIR / f"{code}.parquet"
     if out_file.exists():
         return True, "skip"
-    full = f"{market_for(code)}.{code}"
+    full = f"{market_for(code, market_map)}.{code}"
     rs = bs.query_adjust_factor(code=full)
     if rs.error_code != "0":
         return False, f"query error: {rs.error_msg}"
@@ -95,12 +104,13 @@ def main():
         print(f"login failed: {lg.error_msg}", file=sys.stderr, flush=True)
         sys.exit(2)
 
+    market_map = _load_market_map()
     ok = skip = fail = 0
     failures = []
     t0 = time.time()
     for i, code in enumerate(codes, 1):
         try:
-            success, msg = fetch_one(lg, code)
+            success, msg = fetch_one(lg, code, market_map)
             if success and msg == "skip":
                 skip += 1
             elif success:

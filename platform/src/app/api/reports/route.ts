@@ -29,19 +29,41 @@ function readParamsType(params: unknown): ReportType | null {
 }
 
 export const GET = apiHandler(async (req: NextRequest) => {
-  await requirePermission("report:export");
+  const user = await requirePermission("report:export");
+  const isReportAdmin = user.permissions.includes("report:config");
   const url = new URL(req.url);
   const type = url.searchParams.get("type");
-  const page = Math.max(1, parseInt(url.searchParams.get("page") ?? "1", 10));
-  const limit = Math.min(100, Math.max(1, parseInt(url.searchParams.get("limit") ?? "20", 10)));
+  const rawPage = Number(url.searchParams.get("page") ?? "1");
+  const rawLimit = Number(url.searchParams.get("limit") ?? "20");
+  const page = Math.max(1, Number.isFinite(rawPage) ? Math.trunc(rawPage) : 1);
+  const limit = Math.min(100, Math.max(1, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 20));
   const skip = (page - 1) * limit;
 
-  // MySQL 不支持 Prisma JSON path filter; fetch all then JS-filter by params.type
+  // MySQL 不支持 Prisma JSON path filter; fetch metadata only (omit logTail) then filter by params.type & ownership
   const all = await prisma.collectionJob.findMany({
     where: { taskName: "report", status: "done" },
     orderBy: { id: "desc" },
+    select: {
+      id: true,
+      params: true,
+      status: true,
+      cron: true,
+      artifactSize: true,
+      artifactMime: true,
+      error: true,
+      startedAt: true,
+      finishedAt: true,
+      createdAt: true,
+    },
   });
-  const userVisible = all.filter(j => isUserReportType(j.params));
+  const userVisible = all.filter((j) => {
+    if (!isUserReportType(j.params)) return false;
+    if (!isReportAdmin && readParamsType(j.params) === "watchlist_snapshot") {
+      const owner = (j.params as { ownerUserId?: unknown } | null)?.ownerUserId;
+      if (typeof owner === "number" && owner !== user.id) return false;
+    }
+    return true;
+  });
   const filtered = type ? userVisible.filter(j => readParamsType(j.params) === type) : userVisible;
   const total = filtered.length;
   const jobs = filtered.slice(skip, skip + limit);
@@ -52,7 +74,20 @@ export const GET = apiHandler(async (req: NextRequest) => {
   });
 });
 
-function toSummary(row: Prisma.CollectionJobGetPayload<object>) {
+type ReportSummaryRow = {
+  id: number;
+  params: Prisma.JsonValue;
+  status: string;
+  cron: string | null;
+  artifactSize: number | null;
+  artifactMime: string | null;
+  error: string | null;
+  startedAt: Date | null;
+  finishedAt: Date | null;
+  createdAt: Date;
+};
+
+function toSummary(row: ReportSummaryRow) {
   return {
     id: row.id,
     type: readParamsType(row.params),

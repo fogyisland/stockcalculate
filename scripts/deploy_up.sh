@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+# ---------------------------------------------------------------------------
+# 一键部署 Up/ 部署包到云服务器：rsync 同步 → 远端安装/构建/迁移 → 重启 → 健康检查
+#
+# 用法：
+#   bash scripts/deploy_up.sh <user@host> <remote-repo-root> [选项]
+#
+#   <remote-repo-root>  远端仓库根目录（同时包含 platform/ 与 data/ 的那一层），
+#                        例如 /opt/stock。注意脚本内部会自己拼 data/daily，
+#                        所以不要传 /opt/stock/data。
+#
+# 选项：
+#   --bundle <dir>      部署包目录，默认 <仓库>/Up
+#   --port <n>          服务端口，默认 3855（用于健康检查）
+#   --service <name>    systemd 服务名，默认 stock-platform
+#   --skip-daily        不同步 data/daily（1.2 GiB）
+#   --skip-build        跳过 npm ci / prisma generate / next build
+#   --no-restart        不同步后重启服务
+#   --dry-run           只打印将要执行的命令
+#
+# 依赖：本地与远端都要有 rsync / ssh；远端要有 node、npm、python、curl。
+#
+# 示例：
+#   bash scripts/deploy_up.sh root@1.2.3.4 /opt/stock
+#   bash scripts/deploy_up.sh root@1.2.3.4 /opt/stock --skip-daily
+# ---------------------------------------------------------------------------
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PARENT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+if [ "$(basename "$PARENT_DIR")" = "Up" ]; then
+  DEFAULT_BUNDLE="$PARENT_DIR"
+else
+  DEFAULT_BUNDLE="$PARENT_DIR/Up"
+fi
+
+BUNDLE="$DEFAULT_BUNDLE"
+REMOTE=""
+REMOTE_ROOT=""
+PORT="3855"
+SERVICE="stock-platform"
+SKIP_DAILY=0
+SKIP_BUILD=0
+DO_RESTART=1
+DRY_RUN=0
+
+log()  { printf '[deploy_up] %s\n' "$*"; }
+fail() { printf '[deploy_up] 错误：%s\n' "$*" >&2; exit 1; }
+
+usage() {
+  sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+  exit 1
+}
+
+# ---------------------------------------------------------------------------
+# 参数解析
+# ---------------------------------------------------------------------------
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --bundle)      BUNDLE="${2:?--bundle 需要一个目录}"; shift 2 ;;
+    --port)        PORT="${2:?--port 需要一个端口号}"; shift 2 ;;
+    --service)     SERVICE="${2:?--service 需要一个服务名}"; shift 2 ;;
+    --skip-daily)  SKIP_DAILY=1; shift ;;
+    --skip-build)  SKIP_BUILD=1; shift ;;
+    --no-restart)  DO_RESTART=0; shift ;;
+    --dry-run)     DRY_RUN=1; shift ;;
+    -h|--help)     usage ;;
+    -*)            fail "未知选项：$1（用 --help 查看用法）" ;;
+    *)             if [ -z "$REMOTE" ]; then REMOTE="$1"; elif [ -z "$REMOTE_ROOT" ]; then REMOTE_ROOT="$1"; else fail "参数过多：$1"; fi; shift ;;
+  esac
+done
+
+[ -n "$REMOTE" ] || usage
+[ -n "$REMOTE_ROOT" ] || usage
+
+# ---------------------------------------------------------------------------
+# 前置检查
+# ---------------------------------------------------------------------------
+[ -d "$BUNDLE" ] || fail "部署包目录不存在：$BUNDLE（先运行 python scripts/package_up.py 生成）"
+[ -f "$BUNDLE/MANIFEST.txt" ] || fail "部署包缺少 MANIFEST.txt：$BUNDLE 不是有效的部署包"
+[ -d "$BUNDLE/platform" ] || fail "部署包缺少 platform/：$BUNDLE"
+[ -d "$BUNDLE/scripts" ] || fail "部署包缺少 scripts/：$BUNDLE"
+
+case "$REMOTE_ROOT" in
+  */data|*/data/) fail "远端根目录不能以 /data 结尾（脚本会自动拼 data/daily）：$REMOTE_ROOT" ;;
+esac
+
+command -v ssh >/dev/null 2>&1 || fail "本机缺少 ssh"
+command -v rsync >/dev/null 2>&1 || fail "本机缺少 rsync"
+
+log "部署包：$BUNDLE"
+log "目标　：${REMOTE}:${REMOTE_ROOT}  端口 ${PORT}  服务 ${SERVICE}"
+
+# ---------------------------------------------------------------------------
+# 1) 同步部署包（不含 node_modules / .next / .env / data/daily）
+#    --delete 只清理未排除的路径；下列排除项在远端受保护，不会被删除。
+# ---------------------------------------------------------------------------
+RSYNC_EXCLUDES=(
+  --exclude '/data/daily/'
+  --exclude '/platform/node_modules/'
+  --exclude '/platform/.next/'
+  --exclude '/platform/.next-*/'
+  --exclude '/platform/.env'
+  --exclude '/platform/.env.local'
+  --exclude '/platform/.eslintcache'
+  --exclude '/platform/tsconfig.tsbuildinfo'
+  --exclude '/platform/cookies-*.txt'
+  --exclude '__pycache__/'
+  --exclude '*.pyc'
+)
+
+RSYNC_CMD=(rsync -az --delete --info=progress2 "${RSYNC_EXCLUDES[@]}" "$BUNDLE/" "${REMOTE}:${REMOTE_ROOT}/")
+log "同步部署包 → ${REMOTE}:${REMOTE_ROOT}/"
+if [ "$DRY_RUN" = "1" ]; then
+  printf '  %s\n' "${RSYNC_CMD[*]}"
+else
+  "${RSYNC_CMD[@]}"
+fi
+
+# ---------------------------------------------------------------------------
+# 2) 同步 data/daily（体积大，单独一步，可断点续传）
+# ---------------------------------------------------------------------------
+DAILY_SRC="$(cd "$BUNDLE/.." && pwd)/data/daily"
+if [ "$SKIP_DAILY" = "0" ]; then
+  if [ ! -d "$DAILY_SRC" ]; then
+    log "跳过 data/daily：本地不存在 $DAILY_SRC"
+  else
+    DAILY_RSYNC=(rsync -az --info=progress2 --partial "$DAILY_SRC/" "${REMOTE}:${REMOTE_ROOT}/data/daily/")
+    log "同步 data/daily → ${REMOTE}:${REMOTE_ROOT}/data/daily/（约 1.2 GiB）"
+    if [ "$DRY_RUN" = "1" ]; then
+      printf '  %s\n' "${DAILY_RSYNC[*]}"
+    else
+      "${DAILY_RSYNC[@]}"
+    fi
+  fi
+else
+  log "按要求跳过 data/daily（初始化时「股票池」步骤会标记为「无源」）"
+fi
+
+# ---------------------------------------------------------------------------
+# 3) 远端：安装依赖 → 生成 Prisma Client → 迁移 → 构建 → 重启 → 健康检查
+# ---------------------------------------------------------------------------
+REMOTE_ARGS="$(printf '%q ' "$REMOTE_ROOT" "$PORT" "$SERVICE" "$SKIP_BUILD" "$DO_RESTART")"
+
+if [ "$DRY_RUN" = "1" ]; then
+  log "远端构建/迁移/重启命令（dry-run，未执行）"
+  exit 0
+fi
+
+log "远端执行：npm ci → prisma generate → prisma migrate deploy → next build → 重启"
+ssh "$REMOTE" "bash -s -- $REMOTE_ARGS" <<'REMOTE_SCRIPT'
+set -euo pipefail
+
+ROOT="$1"
+PORT="$2"
+SERVICE="$3"
+SKIP_BUILD="$4"
+DO_RESTART="$5"
+
+cd "$ROOT/platform"
+
+if [ ! -f .env ]; then
+  echo "[remote] 缺少 $ROOT/platform/.env" >&2
+  echo "[remote] 至少需要 DATABASE_URL 与 SESSION_SECRET，参考 platform/.env.example" >&2
+  exit 1
+fi
+
+if [ "$SKIP_BUILD" != "1" ]; then
+  # npm 在 NODE_ENV=production 下会自动 --omit=dev，导致 tsx / typescript /
+  # prisma CLI 缺失，npm start 与 next build 都会失败。安装阶段必须清掉它。
+  unset NODE_ENV
+  echo "[remote] npm ci"
+  npm ci
+  echo "[remote] prisma generate"
+  npx prisma generate
+  echo "[remote] next build"
+  npx next build
+fi
+
+echo "[remote] prisma migrate deploy"
+npx prisma migrate deploy
+
+if [ "$DO_RESTART" = "1" ]; then
+  echo "[remote] 重启服务 ${SERVICE}"
+  if command -v systemctl >/dev/null 2>&1 &&
+     systemctl list-unit-files 2>/dev/null | grep -q "^${SERVICE}\.service$"; then
+    systemctl restart "${SERVICE}.service"
+  else
+    echo "[remote] 未找到 systemd 单元 ${SERVICE}.service，改为 nohup 后台启动"
+    pkill -f "tsx server.ts" 2>/dev/null || true
+    sleep 1
+    nohup npm start >"/tmp/${SERVICE}.log" 2>&1 &
+  fi
+else
+  echo "[remote] 按要求跳过重启"
+fi
+
+echo "[remote] 健康检查 http://127.0.0.1:${PORT}/healthz"
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+  if curl -fsS "http://127.0.0.1:${PORT}/healthz"; then
+    echo
+    echo "[remote] 部署完成"
+    exit 0
+  fi
+  sleep 3
+done
+
+echo "[remote] 健康检查失败（30s 内无响应）" >&2
+echo "[remote] 排查：systemctl status ${SERVICE}.service / tail -n 100 /tmp/${SERVICE}.log" >&2
+exit 1
+REMOTE_SCRIPT
+
+log "全部完成。浏览器访问 http://<云端IP>:${PORT}/ 执行数据初始化（/admin/init）。"

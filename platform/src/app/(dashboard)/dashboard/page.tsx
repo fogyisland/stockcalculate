@@ -5,5 +5,5 @@ import { DashboardOverview } from "./DashboardOverview";
 export default async function Page() {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
-  return <DashboardOverview />;
+  return <DashboardOverview permissions={user.permissions} />;
 }

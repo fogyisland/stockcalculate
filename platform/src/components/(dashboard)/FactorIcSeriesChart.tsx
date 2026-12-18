@@ -1,8 +1,6 @@
 "use client";
-import dynamic from "next/dynamic";
 import { useMemo } from "react";
-
-const ReactECharts = dynamic(() => import("echarts-for-react"), { ssr: false });
+import { ResponsiveChart } from "@/components/ResponsiveChart";
 
 export default function FactorIcSeriesChart({
   series,
@@ -18,9 +16,9 @@ export default function FactorIcSeriesChart({
       type: "line",
       data: series.map(s => s.ic),
       symbol: "none",
-      lineStyle: { width: 1 },
-      areaStyle: { opacity: 0.1 },
+      lineStyle: { width: 1, color: "#146b55" },
+      areaStyle: { opacity: 0.1, color: "#146b55" },
     }],
   }), [series]);
-  return <ReactECharts option={option} style={{ height: "300px", width: "100%" }} />;
+  return <ResponsiveChart option={option} style={{ height: "300px", width: "100%" }} />;
 }

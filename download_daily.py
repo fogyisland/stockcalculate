@@ -1,6 +1,8 @@
 """下载全市场 A 股日线数据。"""
 
+import os
 from pathlib import Path
+import socket
 import time
 import pandas as pd
 import baostock as bs
@@ -52,7 +54,9 @@ def load_progress() -> pd.DataFrame:
 
 
 def save_progress(progress: pd.DataFrame) -> None:
-    progress.to_parquet(PROGRESS_PATH, index=False)
+    tmp = PROGRESS_PATH.with_suffix(".parquet.tmp")
+    progress.to_parquet(tmp, index=False)
+    os.replace(tmp, PROGRESS_PATH)
 
 
 def load_codes() -> list[str]:
@@ -69,11 +73,15 @@ def append_log(text: str) -> None:
 
 def main() -> None:
     DAILY_DIR.mkdir(parents=True, exist_ok=True)
+    socket.setdefaulttimeout(20)
     configure_network("download-daily")
-    bs.login()
+    lg = bs.login()
+    if lg.error_code != "0":
+        raise RuntimeError(f"baostock login failed: {lg.error_msg}")
+    progress = load_progress()
+    dirty = 0
     try:
         codes = load_codes()
-        progress = load_progress()
         done = set(progress["code"].astype(str).str.zfill(6))
         append_log(f"start, total={len(codes)}, done={len(done)}")
 
@@ -89,7 +97,10 @@ def main() -> None:
 
             if df.empty:
                 progress.loc[len(progress)] = [code, pd.NaT, 0]
-                save_progress(progress)
+                dirty += 1
+                if dirty >= 50:
+                    save_progress(progress)
+                    dirty = 0
                 continue
 
             df["date"] = pd.to_datetime(df["date"])
@@ -97,16 +108,24 @@ def main() -> None:
                 if c in df.columns:
                     df[c] = pd.to_numeric(df[c], errors="coerce")
             df["isST"] = df["isST"].astype(int) if "isST" in df.columns else 0
-            df.to_parquet(DAILY_DIR / f"{code}.parquet", index=False)
+            out_path = DAILY_DIR / f"{code}.parquet"
+            tmp_path = out_path.with_suffix(".parquet.tmp")
+            df.to_parquet(tmp_path, index=False)
+            os.replace(tmp_path, out_path)
 
             last_date = df["date"].max()
             progress.loc[len(progress)] = [code, last_date, len(df)]
-            save_progress(progress)
+            dirty += 1
+            if dirty >= 50:
+                save_progress(progress)
+                dirty = 0
             append_log(f"{i}/{len(codes)} {code} rows={len(df)} last={last_date.date()}")
             time.sleep(0.2)
 
         append_log("done")
     finally:
+        if dirty > 0:
+            save_progress(progress)
         bs.logout()
 
 

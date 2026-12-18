@@ -440,8 +440,8 @@ def _fetch_history_window(code: str, end_date: str, days: int) -> list[dict]:
     start = end - timedelta(days=days)
     rows = query(
         "SELECT postTime, replyCount, readCount, sentimentScore "
-        "FROM gubapost WHERE code = %s",
-        (code,),
+        "FROM gubapost WHERE code = %s AND postTime >= %s AND postTime < %s",
+        (code, start.strftime("%Y-%m-%d 00:00:00"), end.strftime("%Y-%m-%d 00:00:00")),
     )
     out: list[dict] = []
     for r in rows:

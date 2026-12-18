@@ -39,6 +39,7 @@ DEFAULT_OUTPUT = REPO_ROOT / "Up"
 PLATFORM_IGNORE = [
     "node_modules",
     ".next",
+    ".next-*",
     ".eslintcache",
     "tsconfig.tsbuildinfo",
     "cookies-*.txt",
@@ -145,7 +146,7 @@ Up/
 ├── platform/               平台源码（不含 node_modules / .next / .env）
 │   ├── src/                Next.js 页面与 API（含新增 /admin/init 数据初始化）
 │   ├── prisma/             schema + migrations + seed 快照（*.json.gz）
-│   ├── server.ts           统一入口（9001：页面 + API + /realtime/ws + /healthz）
+│   ├── server.ts           统一入口（3855：页面 + API + /realtime/ws + /healthz）
 │   └── package.json        依赖与脚本（新增 init-seed-calc 冒烟测试）
 ├── scripts/                Python 因子流水线与报告字体（NotoSansSC-Regular.ttf）
 ├── docs/                   cloud-deploy-and-data-init.md（部署与初始化指南）
@@ -158,35 +159,73 @@ Up/
 └── MANIFEST.txt            文件清单与体积
 ```
 
-## 2. 部署步骤（服务器只构建与运行，不做校验）
+## 2. 服务器前置条件
+
+| 项 | 要求 | 说明 |
+|---|---|---|
+| Node.js | ≥ 18（推荐 20/22 LTS） | `npm ci` / `npx next build` / `npm start` 均需要 |
+| MySQL | 8.x | 库必须已创建；21 张业务表由 `npx prisma migrate deploy` 建立 |
+| Python | 3.10+ | **运行时必需**：行情守护进程、因子流水线（backfill/retrain/predict/backtest）、报告生成、因子分析接口均以子进程调用 Python |
+| Python 依赖 | `scripts/requirements.txt` | `pip install -r scripts/requirements.txt` |
+| 端口 | 3855 | 页面 + API + `/realtime/ws` + `/healthz` 共用同一端口；需在安全组/防火墙放行 |
+| 磁盘 | ≥ 10 GB | 包 36 MB + `data/daily` 1.2 GiB + `node_modules` 约 0.5 GB + `.next` 约 0.2 GB + MySQL 数据 |
+| 内存 | ≥ 4 GB（8 GB 更稳） | DuckDB 扫描 parquet 与 LightGBM 训练是内存大户 |
+| 出网 | 需能访问 akshare / baostock / 行情源 | 必要时在「管理配置 → 网络代理」配置，或设 `STOCK_PROXY_URL` |
+| 进程守护 | systemd / pm2 | `npm start` 退出即服务中断 |
+
+> **坑 1：`npm ci` 时不要带 `NODE_ENV=production`。** npm 在该环境变量下会自动
+> `--omit=dev`，导致 `tsx` / `typescript` / `prisma` CLI 装不上 —— `npm start`
+> 立即崩溃、`next build` 的类型检查也无法完成。只在**运行**阶段设 `NODE_ENV=production`。
+
+### 服务器目录布局（硬约束）
+
+初始化与因子流水线用 `path.resolve(process.cwd(), "..")` 定位仓库根，
+因此 `data/` 必须是 `platform/` 的**同级兄弟目录**，整体铺开为：
+
+```
+/opt/stock/
+├── platform/     ← Up/platform
+├── scripts/      ← Up/scripts（PYTHONPATH 指向这里）
+├── data/         ← Up/data + 同步过来的 data/daily
+└── docs/
+```
+
+只把 `Up/platform` 单独拎过去会导致 `scripts/` 找不到，所有 Python 功能静默失效。
+
+## 3. 部署步骤（服务器只构建与运行，不做校验）
 
 ```bash
-cd Up/platform
-npm ci                      # 依赖未变，已装过可跳过
+cd /opt/stock/platform
+npm ci                      # 依赖未变，已装过可跳过；切勿带 NODE_ENV=production
+npx prisma generate         # 生成 Prisma Client
 npx prisma migrate deploy   # 全新库必须执行；已有库 schema 未变可跳过
 npx next build              # 注意：不要用 npm run build（prebuild 需要 Python）
-npm start                   # 监听 9001
+npm start                   # 监听 3855
 ```
 
 > `npm run build` 的 prebuild 会执行 `npm run validate`，其中包含两个 Python
 > 测试；服务器没有 Python 时请改用 `npx next build`。
 
-## 3. 同步 {daily_rel}（体积大，未随包携带）
+## 4. 同步 {daily_rel}（体积大，未随包携带）
 
 ```bash
-# Linux / macOS（rsync）
-bash sync-data.sh user@cloud-host /opt/stock/data
+# Linux / macOS（rsync）—— 第一个参数是「远端仓库根」，不是 data 目录
+bash sync-data.sh user@cloud-host /opt/stock
 
-# Windows（PowerShell，scp）
-powershell -ExecutionPolicy Bypass -File sync-data.ps1 user@cloud-host C:\\opt\\stock\\data
+# Windows（PowerShell，scp）—— 同上
+powershell -ExecutionPolicy Bypass -File sync-data.ps1 user@cloud-host C:\\opt\\stock
 ```
+
+> 脚本内部会把 `data/daily` 拼在参数之后（`$REMOTE/data/daily`），所以参数必须传
+> **仓库根**（即同时包含 `platform/` 与 `data/` 的那一层）。传成 `/opt/stock/data`
+> 会得到 `/opt/stock/data/data/daily`，初始化页会提示「无源」。
 
 `{daily_rel}` 是日线 parquet（股票池 Top 1000 的唯一来源）。
 未同步时，初始化页面会把「股票池」步骤标记为「无源」并跳过，其余步骤不受影响。
 
-## 4. 执行数据初始化
+## 5. 执行数据初始化
 
-1. 浏览器访问 `http://<云端IP>:9001/`，用 admin 登录；
+1. 浏览器访问 `http://<云端IP>:3855/`，用 admin 登录；
 2. 进入 **管理配置 → 数据初始化**（`/admin/init`）；
 3. 检查「数据库表状态」与「初始化步骤」，点击 **开始初始化** → 确认；
 4. 执行约 30 秒（股票池扫描日线 parquet 约 20–25 秒）；
@@ -194,12 +233,14 @@ powershell -ExecutionPolicy Bypass -File sync-data.ps1 user@cloud-host C:\\opt\\
 
 详细步骤、校验命令与期望行数见 `docs/cloud-deploy-and-data-init.md`。
 
-## 5. 注意事项
+## 6. 注意事项
 
-- `platform/.env` 未随包携带，请在服务器上自行创建（至少包含 `DATABASE_URL`）；
+- `platform/.env` 未随包携带，请在服务器上自行创建（至少包含 `DATABASE_URL` 与
+  `SESSION_SECRET`）；
 - 初始化不会覆盖已有账号密码与已有业务数据；
 - `session` / `collectionlog` / `userwatchlist` 属运行态数据，`prediction` /
-  `factoranalysisrun` / `gubaPost` 当前无种子源，这 6 类不会初始化。
+  `factoranalysisrun` / `gubaPost` 当前无种子源，这 6 类不会初始化；
+- 一键部署（rsync + 远端构建/迁移/启动）见仓库 `scripts/deploy_up.sh`。
 """
     (output / "README.md").write_text(readme, encoding="utf-8")
 
@@ -207,10 +248,16 @@ powershell -ExecutionPolicy Bypass -File sync-data.ps1 user@cloud-host C:\\opt\\
 def write_sync_scripts(output: Path) -> None:
     sh = """#!/usr/bin/env bash
 # Push the daily parquet store (not bundled in Up/) to the cloud host.
-# Usage: bash sync-data.sh <user@host> <remote-root>
+#
+# Usage: bash sync-data.sh <user@host> <remote-repo-root>
+#
+# <remote-repo-root> is the directory on the remote host that will contain
+# platform/ and data/ (e.g. /opt/stock) -- NOT the data directory itself.
+# The script appends "data/daily" to it, so passing /opt/stock/data would
+# create /opt/stock/data/data/daily and the init page would report "no source".
 set -euo pipefail
 
-REMOTE="${1:?usage: sync-data.sh <user@host> <remote-root>}"
+REMOTE="${1:?usage: sync-data.sh <user@host> <remote-repo-root>}"
 LOCAL_ROOT="$(cd "$(dirname "$0")" && pwd)"
 SOURCE="${LOCAL_ROOT}/../data/daily"
 
@@ -227,12 +274,18 @@ echo "done"
     ps1 = """<#
 .SYNOPSIS
     Push the daily parquet store (not bundled in Up/) to the cloud host.
+.DESCRIPTION
+    <RemoteRepoRoot> is the directory on the remote host that will contain
+    platform/ and data/ (e.g. C:\\opt\\stock) -- NOT the data directory itself.
+    The script appends "data\\daily" to it, so passing C:\\opt\\stock\\data
+    would create C:\\opt\\stock\\data\\data\\daily and the init page would
+    report "no source".
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File sync-data.ps1 user@cloud-host C:\\opt\\stock\\data
+    powershell -ExecutionPolicy Bypass -File sync-data.ps1 user@cloud-host C:\\opt\\stock
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Remote,
-    [Parameter(Mandatory = $true)][string]$RemoteDataRoot
+    [Parameter(Mandatory = $true)][string]$RemoteRepoRoot
 )
 
 $ErrorActionPreference = "Stop"
@@ -243,7 +296,7 @@ if (-not (Test-Path $source)) {
     throw "source directory not found: $source"
 }
 
-$target = "$RemoteDataRoot/data/daily"
+$target = "$RemoteRepoRoot/data/daily"
 Write-Host "syncing $source -> $target"
 scp -r "$source\*" "${Remote}:$target"
 Write-Host "done"

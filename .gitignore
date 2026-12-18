@@ -13,6 +13,9 @@ platform/cookies-*.txt
 platform/.env
 platform/.env.local
 
+# 本地 MySQL 实例（mysqld datadir / tmp）与本地调试产物（含会话 cookie）
+.localdb/
+
 # Claude 本地状态 / 临时工作树
 .claude/settings.local.json
 .claude/worktrees/
@@ -20,3 +23,6 @@ platform/.env.local
 # 系统文件
 .DS_Store
 Thumbs.db
+
+# 百度网盘同步客户端临时文件（同步期间会短暂出现，导致 git add 失败）
+*.baiduyun.*

@@ -29,7 +29,7 @@ const SEARCH_DEBOUNCE_MS = 250;
 function resolveWsUrl(): string {
   const configured = process.env.NEXT_PUBLIC_REALTIME_WS_URL?.trim();
   if (configured) return configured;
-  if (typeof window === "undefined") return `ws://localhost:9001${REALTIME_WS_PATH}`;
+  if (typeof window === "undefined") return `ws://localhost:3855${REALTIME_WS_PATH}`;
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
   return `${protocol}//${window.location.host}${REALTIME_WS_PATH}`;
 }
@@ -360,6 +360,22 @@ export function RealtimePage() {
   };
   const trimmedQuery = searchQ.trim();
 
+  const summary = useMemo(() => {
+    let up = 0;
+    let down = 0;
+    let flat = 0;
+    let quoted = 0;
+    for (const code of codes) {
+      const pct = changePercent(quotes[code]);
+      if (pct === null) continue;
+      quoted += 1;
+      if (pct > 0) up += 1;
+      else if (pct < 0) down += 1;
+      else flat += 1;
+    }
+    return { up, down, flat, quoted };
+  }, [codes, quotes]);
+
   return (
     <div className="page-stack">
       <div className="page-head">
@@ -459,6 +475,23 @@ export function RealtimePage() {
           </div>
         </div>
 
+        {!loadingWatchlist && codes.length > 0 ? (
+          <div className="rt-summary-strip" aria-label="自选股涨跌分布">
+            <span className="rt-summary-item">
+              已报价 <span className="rt-summary-num">{summary.quoted}/{codes.length}</span>
+            </span>
+            <span className="rt-summary-item">
+              上涨 <span className="rt-summary-num text-up">{summary.up}</span>
+            </span>
+            <span className="rt-summary-item">
+              平盘 <span className="rt-summary-num">{summary.flat}</span>
+            </span>
+            <span className="rt-summary-item">
+              下跌 <span className="rt-summary-num text-down">{summary.down}</span>
+            </span>
+          </div>
+        ) : null}
+
         {loadingWatchlist ? (
           <div className="panel-loading">
             <Spin />
@@ -516,6 +549,7 @@ export function RealtimePage() {
                     code={code}
                     nameFallback={nameFallback[code]}
                     quote={quotes[code]}
+                    removing={removingRef.current}
                     onRemove={removeCode}
                   />
                 ))}

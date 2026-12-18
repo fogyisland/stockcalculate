@@ -1,9 +1,11 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import dynamic from "next/dynamic";
 import {
   Alert,
+  App,
   Button,
   DatePicker,
   Descriptions,
@@ -12,7 +14,7 @@ import {
   Spin,
   Tag,
 } from "antd";
-import { ArrowLeftOutlined, ReloadOutlined } from "@ant-design/icons";
+import { ArrowLeftOutlined, CopyOutlined, LineChartOutlined, ReloadOutlined } from "@ant-design/icons";
 import dayjs, { Dayjs } from "dayjs";
 import { apiErrorMessage } from "@/lib/ui-errors";
 
@@ -69,12 +71,19 @@ const ADJUST_OPTIONS: { value: AdjustMode; label: string }[] = [
   { value: "hfq", label: "后复权" },
 ];
 
-const RANGE_PRESETS: { label: string; value: () => [Dayjs, Dayjs] }[] = [
-  { label: "近 3 个月", value: () => [dayjs().subtract(3, "month"), dayjs()] },
-  { label: "近 6 个月", value: () => [dayjs().subtract(6, "month"), dayjs()] },
-  { label: "近 1 年", value: () => [dayjs().subtract(1, "year"), dayjs()] },
-  { label: "近 3 年", value: () => [dayjs().subtract(3, "year"), dayjs()] },
+const RANGE_PRESETS: { key: string; label: string; value: () => [Dayjs, Dayjs] }[] = [
+  { key: "3m", label: "近 3 月", value: () => [dayjs().subtract(3, "month"), dayjs()] },
+  { key: "6m", label: "近 6 月", value: () => [dayjs().subtract(6, "month"), dayjs()] },
+  { key: "1y", label: "近 1 年", value: () => [dayjs().subtract(1, "year"), dayjs()] },
+  { key: "3y", label: "近 3 年", value: () => [dayjs().subtract(3, "year"), dayjs()] },
 ];
+
+function formatCompactAmount(value: number): string {
+  if (!Number.isFinite(value)) return "—";
+  if (Math.abs(value) >= 100_000_000) return `${(value / 100_000_000).toFixed(2)}亿`;
+  if (Math.abs(value) >= 10_000) return `${(value / 10_000).toFixed(2)}万`;
+  return value.toFixed(0);
+}
 
 function computeMA(bars: DailyBar[], window: number): (number | null)[] {
   const out: (number | null)[] = [];
@@ -99,9 +108,11 @@ function toneClass(value: number): string {
 
 export function KLinePage({ stock, hasDaily }: Props) {
   const router = useRouter();
+  const { message } = App.useApp();
   const [bars, setBars] = useState<DailyBar[]>([]);
   const [loading, setLoading] = useState(hasDaily);
   const [adjust, setAdjust] = useState<AdjustMode>("none");
+  const [activePreset, setActivePreset] = useState<string | null>("1y");
   const [range, setRange] = useState<[Dayjs, Dayjs]>([
     dayjs().subtract(1, "year"),
     dayjs(),
@@ -185,10 +196,37 @@ export function KLinePage({ stock, hasDaily }: Props) {
       tooltip: {
         trigger: "axis",
         axisPointer: { type: "cross", label: { backgroundColor: "#0f4638" } },
-        backgroundColor: "rgba(255, 255, 255, 0.96)",
+        backgroundColor: "rgba(255, 255, 255, 0.97)",
         borderColor: "#e1e7e0",
+        padding: [10, 12],
         textStyle: { color: "#0c1f1a", fontSize: 12 },
         confine: true,
+        formatter: (params: unknown) => {
+          const list = Array.isArray(params) ? params : [];
+          const first = list[0] as { dataIndex?: number } | undefined;
+          const idx = typeof first?.dataIndex === "number" ? first.dataIndex : -1;
+          const bar = idx >= 0 ? bars[idx] : undefined;
+          if (!bar) return "";
+          const prevClose = idx > 0 ? bars[idx - 1].close : bar.open;
+          const pct = prevClose > 0 ? ((bar.close - prevClose) / prevClose) * 100 : 0;
+          const pctColor = pct > 0 ? "#c7382c" : pct < 0 ? "#16805b" : "#5a6a62";
+          const pctSign = pct > 0 ? "+" : "";
+          return [
+            `<div style="font-family:var(--font-mono);min-width:170px;">`,
+            `<div style="font-weight:700;margin-bottom:6px;border-bottom:1px solid #e1e7e0;padding-bottom:4px;display:flex;justify-content:space-between;gap:12px;">`,
+            `<span>${bar.date}</span>`,
+            `<span style="color:${pctColor};">${pctSign}${pct.toFixed(2)}%</span>`,
+            `</div>`,
+            `<div style="display:grid;grid-template-columns:1fr 1fr;gap:3px 14px;font-variant-numeric:tabular-nums;">`,
+            `<span style="color:#5a6a62;">开盘</span><span style="text-align:right;">${bar.open.toFixed(2)}</span>`,
+            `<span style="color:#5a6a62;">收盘</span><span style="text-align:right;font-weight:600;color:${pctColor};">${bar.close.toFixed(2)}</span>`,
+            `<span style="color:#5a6a62;">最高</span><span style="text-align:right;">${bar.high.toFixed(2)}</span>`,
+            `<span style="color:#5a6a62;">最低</span><span style="text-align:right;">${bar.low.toFixed(2)}</span>`,
+            `<span style="color:#5a6a62;">成交量</span><span style="text-align:right;">${formatCompactAmount(bar.volume)}</span>`,
+            `<span style="color:#5a6a62;">成交额</span><span style="text-align:right;">${formatCompactAmount(bar.amount)}</span>`,
+            `</div></div>`,
+          ].join("");
+        },
       },
       legend: {
         data: ["MA5", "MA10", "MA20", "MA60"],
@@ -337,6 +375,20 @@ export function KLinePage({ stock, hasDaily }: Props) {
           </div>
         </div>
         <div className="page-head-actions">
+          <Button
+            icon={<CopyOutlined />}
+            onClick={() => {
+              void navigator.clipboard?.writeText(stock.code).then(
+                () => message.success(`已复制 ${stock.code}`),
+                () => message.error("复制失败")
+              );
+            }}
+          >
+            复制代码
+          </Button>
+          <Link href={`/predictions/${encodeURIComponent(stock.code)}`}>
+            <Button icon={<LineChartOutlined />}>预测详情</Button>
+          </Link>
           <Button icon={<ArrowLeftOutlined />} onClick={goBackToList}>
             返回列表
           </Button>
@@ -407,10 +459,28 @@ export function KLinePage({ stock, hasDaily }: Props) {
                 </p>
               </div>
               <div className="filter-bar">
+                <div className="kline-range-pills" role="group" aria-label="快捷时间区间">
+                  {RANGE_PRESETS.map((preset) => (
+                    <button
+                      key={preset.key}
+                      type="button"
+                      className={`kline-range-pill${activePreset === preset.key ? " is-active" : ""}`}
+                      onClick={() => {
+                        setActivePreset(preset.key);
+                        setRange(preset.value());
+                      }}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
                 <DatePicker.RangePicker
                   value={range}
                   onChange={(value) => {
-                    if (value && value[0] && value[1]) setRange([value[0], value[1]]);
+                    if (value && value[0] && value[1]) {
+                      setActivePreset(null);
+                      setRange([value[0], value[1]]);
+                    }
                   }}
                   allowClear={false}
                   presets={RANGE_PRESETS}

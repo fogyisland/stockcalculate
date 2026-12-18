@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, App, Button, Modal, Skeleton, Table, Tag } from "antd";
+import { formatDateTime } from "@/lib/datetime-format";
 import type { FactorAnalysisRunRow } from "@/lib/factor-analysis-types";
 import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 
@@ -104,8 +105,13 @@ export default function FactorRunsPage() {
   );
 
   return (
-    <div style={{ padding: 24 }}>
-      <h2 style={{ marginTop: 0 }}>因子分析 运行历史</h2>
+    <div className="page-stack">
+      <div className="page-head">
+        <div>
+          <h1 className="page-title">因子运行历史</h1>
+          <p className="page-subtitle">点击任意运行记录查看完整输出 JSON 与执行状态</p>
+        </div>
+      </div>
       {error ? (
         <Alert
           type="error"
@@ -132,12 +138,14 @@ export default function FactorRunsPage() {
           scroll={{ x: 980 }}
           locale={{ emptyText: error ? "加载失败，请重试" : "暂无运行记录" }}
           onRow={(record) => ({
-            onClick: () => void openDetail(record.runId),
-            style: { cursor: "pointer" },
+            onClick: () => {
+              if (detailLoading === null) void openDetail(record.runId);
+            },
+            style: { cursor: detailLoading === null ? "pointer" : "wait" },
           })}
           columns={[
             {
-              title: "runId",
+              title: "运行 ID",
               dataIndex: "runId",
               width: 220,
               render: (runId: string) => (
@@ -154,31 +162,32 @@ export default function FactorRunsPage() {
                 </button>
               ),
             },
-            { title: "endDate", dataIndex: "endDate", width: 100 },
-            { title: "lookback", dataIndex: "lookback", width: 80 },
+            { title: "截止日期", dataIndex: "endDate", width: 100 },
+            { title: "回看天数", dataIndex: "lookback", width: 80 },
             {
-              title: "status",
+              title: "状态",
               dataIndex: "status",
               width: 90,
               render: (s: string) => {
                 const color = s === "done" ? "green" : s === "failed" ? "red" : "blue";
-                return <Tag color={color}>{s}</Tag>;
+                const label = s === "done" ? "已完成" : s === "failed" ? "失败" : s === "running" ? "运行中" : "排队中";
+                return <Tag color={color}>{label}</Tag>;
               },
             },
             {
-              title: "createdAt",
+              title: "创建时间",
               dataIndex: "createdAt",
               width: 180,
-              render: (d: string) => new Date(d).toLocaleString("zh-CN"),
+              render: (d: string) => formatDateTime(d),
             },
             {
-              title: "finishedAt",
+              title: "完成时间",
               dataIndex: "finishedAt",
               width: 180,
-              render: (d: string | null) => (d ? new Date(d).toLocaleString("zh-CN") : "—"),
+              render: (d: string | null) => formatDateTime(d),
             },
             {
-              title: "error",
+              title: "错误信息",
               dataIndex: "error",
               ellipsis: true,
               render: (e: string | null) =>
@@ -197,7 +206,7 @@ export default function FactorRunsPage() {
         <Modal
           open
           width={800}
-          title="Run result JSON"
+          title="分析结果详情 (JSON)"
           onCancel={() => setDetail(null)}
           footer={<Button onClick={() => setDetail(null)}>关闭</Button>}
         >

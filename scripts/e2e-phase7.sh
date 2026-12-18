@@ -30,7 +30,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-BASE_URL="${BASE:-http://localhost:9001}"
+BASE_URL="${BASE:-http://localhost:3855}"
 COOKIE_ADMIN="/tmp/p7_admin.jar"
 COOKIE_VIEWER="/tmp/p7_viewer.jar"
 TMPDIR_LOCAL="/tmp"
@@ -85,7 +85,7 @@ phase "2/5 next build" \
 # the existing dev server and start a fresh one before the curl matrix.
 #
 # Windows (Git-Bash): pkill is not available; use taskkill on the PID
-# holding port 9001, then fall back to killing the Next.js process by
+# holding port 3855, then fall back to killing the Next.js process by
 # WINDOWTITLE filter.
 # POSIX: pkill -f "next dev".
 phase "3/5 dev server (kill stale + restart)" \
@@ -112,13 +112,13 @@ phase "3/5 dev server (kill stale + restart)" \
         echo "[kill] pkill next dev (POSIX)"
       fi
     }
-    kill_port_holder 9001
+    kill_port_holder 3855
     sleep 3
     # clear stale .next cache so dev rebuilds cleanly
     rm -rf platform/.next/cache 2>/dev/null || true
     # start fresh dev server in background, fully detached
     cd platform
-    nohup env PORT=9001 npm run dev >/tmp/p7-dev.log 2>&1 &
+    nohup env PORT=3855 npm run dev >/tmp/p7-dev.log 2>&1 &
     DEV_PID=$!
     disown 2>/dev/null || true
     echo "[dev] pid=$DEV_PID log=/tmp/p7-dev.log"
@@ -126,12 +126,12 @@ phase "3/5 dev server (kill stale + restart)" \
     # Next.js auth check returns 401 for missing cookie, not 5xx).
     for i in $(seq 1 60); do
       sleep 1
-      code=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:9001/api/auth/me" 2>/dev/null || echo "000")
+      code=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:3855/api/auth/me" 2>/dev/null || echo "000")
       if [[ "$code" =~ ^[24] ]]; then
         echo "[dev] /api/auth/me returned HTTP $code after ${i}s"
         # additional warmup: hit /api/auth/login with valid seed user so all
         # routes compile (matches phase6 readiness pattern).
-        warm=$(curl -s -o /dev/null -w "%{http_code}" -X POST "http://localhost:9001/api/auth/login" \
+        warm=$(curl -s -o /dev/null -w "%{http_code}" -X POST "http://localhost:3855/api/auth/login" \
           -H "Content-Type: application/json" --data-binary "{\"username\":\"admin\",\"password\":\"admin\"}")
         if [[ "$warm" =~ ^(200|201)$ ]]; then
           echo "[dev] ready after ${i}s; auth also returns $warm"

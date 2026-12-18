@@ -8,18 +8,55 @@ Column names follow Prisma's default camelCase (consistent with `User`,
 """
 import os
 from contextlib import contextmanager
+from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 import pymysql
 from pymysql.cursors import DictCursor
 
-DB_CFG = {
-    "host": os.environ.get("DB_HOST", "127.0.0.1"),
-    "port": int(os.environ.get("DB_PORT", "3306")),
-    "user": os.environ.get("DB_USER", "root"),
-    "password": os.environ.get("DB_PASSWORD", "Admin909217"),
-    "database": os.environ.get("DB_NAME", "stock_platform"),
-    "charset": "utf8mb4",
-}
+
+def _load_db_cfg() -> dict:
+    host = os.environ.get("DB_HOST", "")
+    port = os.environ.get("DB_PORT", "")
+    user = os.environ.get("DB_USER", "")
+    password = os.environ.get("DB_PASSWORD")
+    database = os.environ.get("DB_NAME", "")
+
+    if password is None:
+        db_url = os.environ.get("DATABASE_URL", "")
+        if not db_url:
+            env_file = Path(__file__).resolve().parents[2] / "platform" / ".env"
+            if env_file.is_file():
+                for line in env_file.read_text(encoding="utf-8").splitlines():
+                    s = line.strip()
+                    if s.startswith("DATABASE_URL="):
+                        db_url = s.split("=", 1)[1].strip().strip('"').strip("'")
+                        break
+        if db_url:
+            parsed = urlparse(db_url)
+            host = host or (parsed.hostname or "127.0.0.1")
+            port = port or str(parsed.port or 3306)
+            user = user or unquote(parsed.username or "root")
+            password = unquote(parsed.password or "")
+            database = database or parsed.path.lstrip("/")
+
+    if password is None:
+        raise RuntimeError("DB_PASSWORD or DATABASE_URL must be set")
+
+    return {
+        "host": host or "127.0.0.1",
+        "port": int(port or "3306"),
+        "user": user or "root",
+        "password": password,
+        "database": database or "stock_platform",
+        "charset": "utf8mb4",
+        "connect_timeout": 10,
+        "read_timeout": 30,
+        "write_timeout": 30,
+    }
+
+
+DB_CFG = _load_db_cfg()
 
 
 @contextmanager

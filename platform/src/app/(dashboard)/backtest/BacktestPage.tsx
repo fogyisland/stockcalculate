@@ -1,7 +1,8 @@
 "use client";
 import { useEffect, useState, useCallback, useRef } from "react";
 import Link from "next/link";
-import { Alert, Button, Card, Space, Table, Typography } from "antd";
+import { Alert, Button, Card, Table } from "antd";
+import { ReloadOutlined } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
 import BacktestTriggerForm from "@/components/(dashboard)/BacktestTriggerForm";
 import type { BacktestRunRow, BacktestListResponse } from "@/lib/backtest-types";
@@ -89,42 +90,54 @@ export function BacktestPage() {
     {
       title: "总收益",
       dataIndex: "totalReturn",
-      width: 100,
-      render: (n: number | null) => formatPct(n),
+      width: 110,
+      align: "right",
+      render: (n: number | null) => {
+        if (n === null) return <span className="muted tabular-num">—</span>;
+        const tone = n > 0 ? "text-up" : n < 0 ? "text-down" : "";
+        return (
+          <span className={`tabular-num ${tone}`} style={{ fontWeight: 600 }}>
+            {n > 0 ? "+" : ""}
+            {formatPct(n)}
+          </span>
+        );
+      },
     },
     {
       title: "交易数",
       dataIndex: "tradeCount",
       width: 90,
-      render: (n: number) => n.toString(),
+      align: "right",
+      render: (n: number) => <span className="tabular-num">{n.toLocaleString("zh-CN")}</span>,
     },
     {
       title: "创建时间",
       dataIndex: "createdAt",
       width: 170,
-      render: (s: string) => formatLocalDateTime(s),
+      render: (s: string) => <span className="mono-cell">{formatLocalDateTime(s)}</span>,
     },
   ];
 
   return (
-    <Space direction="vertical" style={{ width: "100%" }} size="middle">
-      <Typography.Title level={3} style={{ margin: 0 }}>
-        回测
-      </Typography.Title>
+    <div className="page-stack">
+      <div className="page-head">
+        <div>
+          <h1 className="page-title">回测</h1>
+          <p className="page-subtitle">配置策略与时间区间运行回测，追踪净值曲线与历史表现</p>
+        </div>
+        <div className="page-head-actions">
+          <span className="date-chip">共 {total.toLocaleString("zh-CN")} 条记录</span>
+          <Button icon={<ReloadOutlined />} onClick={() => void load(page)} loading={loading}>
+            刷新
+          </Button>
+        </div>
+      </div>
 
       <Card size="small" title="提交新回测">
         <BacktestTriggerForm />
       </Card>
 
-      <Card
-        size="small"
-        title={`历史回测 (${total})`}
-        extra={
-          <Button size="small" onClick={() => void load(page)} loading={loading}>
-            刷新
-          </Button>
-        }
-      >
+      <Card size="small" title={`历史回测 (${total})`}>
         {error ? (
           <Alert
             type="error"
@@ -157,6 +170,6 @@ export function BacktestPage() {
           locale={{ emptyText: error ? "加载失败，请重试" : "还没有回测记录" }}
         />
       </Card>
-    </Space>
+    </div>
   );
 }

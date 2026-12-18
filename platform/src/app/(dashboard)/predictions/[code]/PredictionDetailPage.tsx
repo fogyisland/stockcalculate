@@ -1,6 +1,8 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, Button, Card, Space, Table, Tag, Typography } from "antd";
+import Link from "next/link";
+import { Alert, Button, Card, Space, Table, Tag, Tooltip, Typography } from "antd";
+import { ArrowLeftOutlined } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
 import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 
@@ -71,7 +73,7 @@ export function PredictionDetailPage({ code }: { code: string }) {
   const historySeqRef = useRef(0);
   const factorsSeqRef = useRef(0);
 
-  const loadHistory = useCallback(async () => {
+  const loadHistory = useCallback(async (): Promise<string | undefined> => {
     const seq = ++historySeqRef.current;
     setLoadingHistory(true);
     setHistoryError(null);
@@ -80,26 +82,30 @@ export function PredictionDetailPage({ code }: { code: string }) {
         cache: "no-store",
       });
       const d = (await r.json().catch(() => ({}))) as PredictionDetailResponse;
-      if (seq !== historySeqRef.current) return;
+      if (seq !== historySeqRef.current) return undefined;
       if (!r.ok) {
         throw new Error(apiErrorMessage(d.error, httpStatusFallback(r.status, "加载历史预测")));
       }
-      setHistory(Array.isArray(d.history) ? d.history : []);
+      const list = Array.isArray(d.history) ? d.history : [];
+      setHistory(list);
+      return list[0]?.tradeDate;
     } catch (e) {
-      if (seq !== historySeqRef.current) return;
+      if (seq !== historySeqRef.current) return undefined;
       console.error("load prediction history failed:", e);
       setHistoryError(e instanceof Error ? e.message : "加载历史预测失败");
+      return undefined;
     } finally {
       if (seq === historySeqRef.current) setLoadingHistory(false);
     }
   }, [code]);
 
-  const loadFactors = useCallback(async () => {
+  const loadFactors = useCallback(async (tradeDate?: string) => {
     const seq = ++factorsSeqRef.current;
     setLoadingFactors(true);
     setFactorsError(null);
     try {
-      const r = await fetch(`/api/predictions/factors/${encodeURIComponent(code)}`, {
+      const qs = tradeDate ? `?date=${encodeURIComponent(tradeDate)}` : "";
+      const r = await fetch(`/api/predictions/factors/${encodeURIComponent(code)}${qs}`, {
         cache: "no-store",
       });
       const d = (await r.json().catch(() => ({}))) as FactorDetailResponse;
@@ -120,11 +126,19 @@ export function PredictionDetailPage({ code }: { code: string }) {
   useEffect(() => {
     setHistory([]);
     setFactors([]);
-    void loadHistory();
-    void loadFactors();
+    const hSeq = historySeqRef;
+    const fSeq = factorsSeqRef;
+    void (async () => {
+      const latestDate = await loadHistory();
+      if (hSeq.current === fSeq.current || latestDate !== undefined) {
+        void loadFactors(latestDate);
+      } else {
+        void loadFactors(undefined);
+      }
+    })();
     return () => {
-      historySeqRef.current += 1;
-      factorsSeqRef.current += 1;
+      hSeq.current += 1;
+      fSeq.current += 1;
     };
   }, [loadHistory, loadFactors]);
 
@@ -176,7 +190,11 @@ export function PredictionDetailPage({ code }: { code: string }) {
       render: (v: number | null) => (v != null ? v.toFixed(4) : "—"),
     },
     {
-      title: "Z-score",
+      title: (
+        <Tooltip title="横截面 60 日滚动标准化分数：>0 高于近期均值，<0 低于近期均值">
+          Z-score
+        </Tooltip>
+      ),
       dataIndex: "factorZscore",
       width: 100,
       render: (v: number | null) => (v != null ? v.toFixed(2) : "—"),
@@ -185,9 +203,14 @@ export function PredictionDetailPage({ code }: { code: string }) {
 
   return (
     <Space direction="vertical" style={{ width: "100%" }} size="middle">
-      <Typography.Title level={3} style={{ margin: 0 }}>
-        预测明细 — {code}
-      </Typography.Title>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <Typography.Title level={3} style={{ margin: 0 }}>
+          预测明细 — {code}
+        </Typography.Title>
+        <Link href="/predictions">
+          <Button icon={<ArrowLeftOutlined />}>返回预测列表</Button>
+        </Link>
+      </div>
 
       {historyError ? (
         <Alert
@@ -209,7 +232,7 @@ export function PredictionDetailPage({ code }: { code: string }) {
           message="当日因子加载失败"
           description={factorsError}
           action={
-            <Button size="small" loading={loadingFactors} onClick={() => void loadFactors()}>
+            <Button size="small" loading={loadingFactors} onClick={() => void loadFactors(history[0]?.tradeDate)}>
               重试
             </Button>
           }

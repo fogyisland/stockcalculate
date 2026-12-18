@@ -10,8 +10,9 @@ const VALID: TaskName[] = ["stock_list", "daily", "minute", "adjust_factors"];
 
 export const POST = withApiErrorMapping(async (req: NextRequest) => {
   await requirePermission("job:run");
-  const { taskName, cron } = await req.json();
-  if (!VALID.includes(taskName)) {
+  const body = (await req.json().catch(() => ({}))) as { taskName?: TaskName; cron?: string };
+  const { taskName, cron } = body;
+  if (!taskName || !VALID.includes(taskName) || typeof cron !== "string") {
     return NextResponse.json({ error: "invalid taskName" }, { status: 400 });
   }
   try {

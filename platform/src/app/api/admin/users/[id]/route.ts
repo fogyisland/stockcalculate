@@ -48,7 +48,16 @@ export const PATCH = withApiErrorMapping<{ id: string }>(async (req, ctx) => {
     email?: string | null;
     isActive?: boolean;
   } = {};
-  if ("displayName" in body) data.displayName = body.displayName;
+  if ("displayName" in body) {
+    if (body.displayName !== null && body.displayName !== undefined) {
+      if (typeof body.displayName !== "string" || body.displayName.length > 64) {
+        return NextResponse.json({ error: "invalid displayName" }, { status: 400 });
+      }
+      data.displayName = body.displayName.trim() || null;
+    } else {
+      data.displayName = null;
+    }
+  }
   if ("email" in body) {
     const emailVal = body.email;
     if (emailVal !== null && emailVal !== undefined && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(emailVal)) {
@@ -59,6 +68,9 @@ export const PATCH = withApiErrorMapping<{ id: string }>(async (req, ctx) => {
   if (typeof body.isActive === "boolean") data.isActive = body.isActive;
 
   if (Array.isArray(body.roles)) {
+    if (body.roles.length === 0) {
+      return NextResponse.json({ error: "roles must be non-empty array" }, { status: 400 });
+    }
     const validRoles = await prisma.role.findMany({
       where: { code: { in: body.roles } },
       select: { id: true }
@@ -78,6 +90,9 @@ export const PATCH = withApiErrorMapping<{ id: string }>(async (req, ctx) => {
     ]);
   } else if (Object.keys(data).length > 0) {
     await prisma.user.update({ where: { id }, data });
+  }
+  if (data.isActive === false) {
+    await prisma.session.deleteMany({ where: { userId: id } });
   }
   invalidateAuthUser(id);
 

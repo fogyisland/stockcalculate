@@ -721,7 +721,8 @@ def ingest_regulatory(date: str) -> int:
             pass
         if norm_date != date:
             continue
-        event_id = f"reg_{norm_date}_{code}_{idx}_{abs(hash(title)) % 10**8}"
+        title_hash = hashlib.sha1(title.encode("utf-8")).hexdigest()[:8]
+        event_id = f"reg_{norm_date}_{code}_{title_hash}"
         rows.append(
             (
                 event_id,
@@ -804,15 +805,29 @@ def ingest_market_sentiment(date: str) -> int:
                     consecutive_max = int(v)
                 break
 
+    yesterday_lu_avg_ret: float | None = None
+    try:
+        prev_zt_df = _ak_call("stock_zt_pool_previous_em", date=date)
+        if prev_zt_df is not None and not prev_zt_df.empty:
+            for col in ("涨跌幅", "pct_chg", "changepercent"):
+                if col in prev_zt_df.columns:
+                    vals = pd.to_numeric(prev_zt_df[col], errors="coerce").dropna()
+                    if not vals.empty:
+                        yesterday_lu_avg_ret = float(vals.mean()) / 100.0
+                    break
+    except Exception as e:  # noqa: BLE001
+        log.warning("stock_zt_pool_previous_em(%s) failed: %s", date, e)
+
     execute(
         """INSERT INTO marketsentimentdaily
-              (tradeDate, limitUpCount, consecutiveMax, blastRate, createdAt)
-           VALUES (%s, %s, %s, %s, %s)
+              (tradeDate, limitUpCount, consecutiveMax, blastRate, yesterdayLuAvgRet, createdAt)
+           VALUES (%s, %s, %s, %s, %s, %s)
            ON DUPLICATE KEY UPDATE
               limitUpCount = VALUES(limitUpCount),
               consecutiveMax = VALUES(consecutiveMax),
-              blastRate = VALUES(blastRate)""",
-        (date, limit_up_count, consecutive_max, blast_rate, _now_naive()),
+              blastRate = VALUES(blastRate),
+              yesterdayLuAvgRet = COALESCE(VALUES(yesterdayLuAvgRet), yesterdayLuAvgRet)""",
+        (date, limit_up_count, consecutive_max, blast_rate, yesterday_lu_avg_ret, _now_naive()),
     )
     return 1
 

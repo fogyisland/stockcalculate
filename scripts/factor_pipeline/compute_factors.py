@@ -69,7 +69,6 @@ log = logging.getLogger("factor_pipeline.compute_factors")
 _HERE = Path(__file__).resolve().parent
 _REPO = _HERE.parent.parent
 PARQUET_DIR = _REPO / "data" / "daily"
-SEAT_MAPPING_PATH = _HERE / "seat_mapping.json"
 
 # GC-7 window: per-stock rolling z-score length. min_periods == the full
 # window, so the first 59 observations of every (code, factor) are NULL.
@@ -239,7 +238,7 @@ def _compute_technical(df: pd.DataFrame) -> dict[str, pd.Series]:
     # eastmoney ``turn`` field (already a fraction) as a proxy and multiply
     # by 100 to match the v2 spec convention. This is one of the brief's
     # explicit caveats (``turnover_pct`` is "占位" in v1).
-    turn = df["turn"].astype(float) if "turn" in df.columns else 0.0
+    turn = df["turn"].astype(float) if "turn" in df.columns else pd.Series(0.0, index=df.index)
     out["turnover_pct"] = pd.Series(turn.values, index=date_idx)
 
     rsi = RSIIndicator(close=close, window=6)
@@ -255,7 +254,7 @@ def _compute_technical(df: pd.DataFrame) -> dict[str, pd.Series]:
     out["kdj_k"] = pd.Series(k.values, index=date_idx)
     out["kdj_j"] = pd.Series(j.values, index=date_idx)
 
-    upper = (high - pd.concat([opn, close], axis=1).max(axis=1)) / amp
+    upper = (high - pd.concat([opn, close], axis=1).max(axis=1)) / amp.replace(0.0, float("nan"))
     out["upper_shadow_ratio"] = pd.Series(upper.values, index=date_idx)
 
     mom20 = close / close.shift(20) - 1
@@ -287,296 +286,6 @@ def _safe_float(v) -> float | None:
     if pd.isna(x):
         return None
     return x
-
-
-def _fetch_capital_raw(trade_date: str, code: str) -> dict[str, float | None]:
-    """Pull per-stock capital data already-ingested into ``dailyfactor``.
-
-    Capital-flow raw rows live under ``main_capital_flow_raw`` (single-day
-    snapshot, from ingest.ingest_capital_flow). For ``_5d`` aggregations
-    we sum the past 5 trading days for the same (date, code); the existing
-    corpus only has one snapshot for tradeDate=2026-08-15 in the local DB,
-    so values outside that date will be NULL — the zscore step still
-    returns NULL where the universe is too sparse.
-    """
-    rows = query(
-        "SELECT tradeDate, factorName, factorValue FROM dailyfactor "
-        "WHERE factorName IN ('main_capital_flow_raw') AND code = %s "
-        "AND tradeDate BETWEEN %s AND %s",
-        (code, _shift_trade_date(trade_date, -4), trade_date),
-    )
-    main_vals = [r["factorValue"] for r in rows if r["factorValue"] is not None]
-    return {
-        "main_capital_flow_5d": sum(main_vals) if main_vals else None,
-    }
-
-
-def _shift_trade_date(trade_date: str, days: int) -> str:
-    """YYYYMMDD ± days (calendar days; trading-day resolution lives elsewhere)."""
-    dt = datetime.strptime(_norm_date(trade_date), "%Y%m%d")
-    return (dt + timedelta(days=days)).strftime("%Y%m%d")
-
-
-def _format_yyyymmdd(d) -> str:
-    """Accept pandas Timestamp / datetime / str. Alias of ``_norm_date``."""
-    return _norm_date(d)
-
-
-def _announce_window(code: str, end_date_yyyymmdd: str, days: int) -> list[dict]:
-    """Pull announcements whose annTime <= end-of-trade-date cutoff.
-
-    GC-1: filter ``annTime <= '<T> 15:00:00'`` so post-close disclosures
-    don't leak into T's features. Type filter is applied per the
-    factor being built.
-    """
-    end_iso = f"{_to_iso(end_date_yyyymmdd)} 15:00:00"
-    rows = query(
-        "SELECT annTime, annType FROM announcement "
-        "WHERE code = %s AND annTime <= %s AND annTime >= DATE_SUB(%s, INTERVAL %s DAY)",
-        (code, end_iso, end_iso, days),
-    )
-    return rows
-
-
-def _regulatory_window(code: str, end_date_yyyymmdd: str, days: int) -> list[dict]:
-    """Pull regulatoryevent rows for code in [end - days, end].
-
-    Cninfo's ``eventDate`` is the public-facing date the event became
-    known; we conservatively treat that as T's known information if
-    eventDate <= T's calendar date (no time-of-day available upstream).
-    """
-    rows = query(
-        "SELECT eventDate, eventType FROM regulatoryevent "
-        "WHERE code = %s AND eventType = 'regulatory_letter' "
-        "AND eventDate <= %s "
-        "AND eventDate >= DATE_FORMAT(DATE_SUB(%s, INTERVAL %s DAY), '%%Y%%m%%d')",
-        (code, _norm_date(end_date_yyyymmdd), _to_iso(end_date_yyyymmdd), days),
-    )
-    return rows
-
-
-def _compute_capital_for_one(trade_date: str, code: str) -> dict[str, float]:
-    """Per-stock capital factors for one (date, code).
-
-    Returns the 6 capital factor values. Empty dict when no upstream
-    raw rows exist (the zscore step will then mark zscore NULL).
-    """
-    cap = _fetch_capital_raw(trade_date, code)
-    main5 = cap["main_capital_flow_5d"]
-    # retail/small is not stored as raw in v1; we approximate as the
-    # negation of the main flow (the data is ordered ``main + mid +
-    # small = total`` and our raw only carries the main net). When
-    # there is no main value, retail is NULL — this matches the spec's
-    # grace: factorValue NULL → factorZscore NULL the next day.
-    retail5 = -main5 if main5 is not None else None
-
-    # LHB present in last 5 days?
-    lhb_rows = query(
-        "SELECT 1 FROM regulatoryevent WHERE code = %s AND eventType = 'lhb' "
-        "AND eventDate <= %s "
-        "AND eventDate >= DATE_FORMAT(DATE_SUB(%s, INTERVAL 5 DAY), '%%Y%%m%%d') LIMIT 1",
-        (code, _norm_date(trade_date), _to_iso(trade_date)),
-    )
-    lhb_present = 1.0 if lhb_rows else 0.0
-
-    # LHB net buy 5d: not available upstream (lhb_detail_em rows don't
-    # include seat-level net). We use a proxy: present-flag as a soft
-    # signal — this is named ``_5d`` in the brief but the data only
-    # has a present flag. Value = 1.0 when present, 0.0 otherwise.
-    lhb_net = lhb_present
-
-    # Margin: aggregate (margin_total_balance_sh + _sz) per day, then take
-    # the 5-day change between the newest and the oldest day in the window.
-    #
-    # The rows must be ordered explicitly: without ORDER BY, MySQL is free
-    # to return them in any order, so slicing the result list produced a
-    # non-deterministic factorValue across runs. We order by tradeDate DESC
-    # and fold the two exchange rows into one total per date, so "latest"
-    # and "earliest" are always the same two calendar days.
-    margin_rows = query(
-        "SELECT tradeDate, factorName, factorValue FROM dailyfactor "
-        "WHERE factorName IN ('margin_total_balance_sh', 'margin_total_balance_sz') "
-        "AND tradeDate <= %s "
-        "AND tradeDate >= DATE_FORMAT(DATE_SUB(%s, INTERVAL 5 DAY), '%%Y%%m%%d') "
-        "ORDER BY tradeDate DESC, factorName ASC",
-        (_norm_date(trade_date), _to_iso(trade_date)),
-    )
-    totals_by_date: dict[str, float] = {}
-    for r in margin_rows:
-        if r["factorValue"] is None:
-            continue
-        d = _norm_date(r["tradeDate"])
-        totals_by_date[d] = totals_by_date.get(d, 0.0) + float(r["factorValue"])
-    ordered_dates = sorted(totals_by_date, reverse=True)[:5]
-    margin_chg = None
-    if len(ordered_dates) >= 2:
-        latest = totals_by_date[ordered_dates[0]]
-        earliest = totals_by_date[ordered_dates[-1]]
-        if abs(earliest) > 1e-9:
-            margin_chg = (latest - earliest) / abs(earliest)
-
-    main_to_retail = None
-    if main5 is not None and retail5 is not None and abs(main5 + retail5) > 1e-9:
-        main_to_retail = main5 / (main5 + retail5)
-
-    return {
-        "main_capital_flow_5d": main5,
-        "retail_capital_flow_5d": retail5,
-        "main_to_retail_ratio": main_to_retail,
-        "lhb_present_5d": lhb_present,
-        "lhb_net_buy_5d": lhb_net,
-        "margin_balance_chg_5d": margin_chg,
-    }
-
-
-# ---------------------------------------------------------------------------
-# Per-stock external factors (4)
-# ---------------------------------------------------------------------------
-
-
-def _load_sector_spine() -> dict[str, str]:
-    """Return {(yyyymmdd, sector_code): sector_name} from dailyfactor=sector_name."""
-    rows = query(
-        "SELECT tradeDate, code, factorName FROM dailyfactor WHERE factorName = 'sector_name'"
-    )
-    return {(r["tradeDate"], r["code"]): "sector" for r in rows}
-
-
-def _sector_momentum_5d(sector_code: str, end_date_yyyymmdd: str) -> float | None:
-    """Sector momentum = 5d pct change of the sector index.
-
-    The DB has no per-sector indexed price spine in v1; we approximate
-    the factor with the sector's presence-as-sentinel (``factorValue=1.0``
-    when the sector is known). Consumers downstream treat this as
-    ``NULL`` → use the cross-section standardisation over the sector
-    spine only.
-    """
-    return None  # no per-sector index; corpus has only the spine row
-
-
-def _compute_external_for_one(trade_date: str, code: str) -> dict[str, float | None]:
-    """External factors: sector_momentum_5d / sector_volume_amp / us_futures_overnight / industry_beta_20d.
-
-    ``us_futures_overnight``: medians the same-day ``us_futures_overnight_raw``
-    rows across the 5 symbols ES/NQ/YM/CL/GC (no per-stock attribution).
-    Treated as a market-level constant per day; per-stock values equal
-    the universe median for that day.
-
-    ``industry_beta_20d``: requires an industry index series per stock;
-    we lack one in v1 and return NULL. The factor still gets a row
-    written with factorValue=NULL so the count line up.
-    """
-    us_rows = query(
-        "SELECT factorValue FROM dailyfactor "
-        "WHERE factorName = 'us_futures_overnight_raw' AND tradeDate = %s",
-        (trade_date,),
-    )
-    us_vals = sorted(r["factorValue"] for r in us_rows if r["factorValue"] is not None)
-    us_overnight = us_vals[len(us_vals) // 2] if us_vals else None
-
-    return {
-        "sector_momentum_5d": _sector_momentum_5d("", trade_date),
-        "sector_volume_amp": None,  # no per-sector volume spine in v1
-        "us_futures_overnight": us_overnight,
-        "industry_beta_20d": None,  # no per-stock industry index spine in v1
-    }
-
-
-# ---------------------------------------------------------------------------
-# Per-stock a_share_specific (15)
-# ---------------------------------------------------------------------------
-
-
-def _load_seat_mapping() -> dict[str, str]:
-    p = SEAT_MAPPING_PATH
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-    except Exception as e:  # noqa: BLE001
-        log.warning("seat_mapping.json unreadable: %s", e)
-        return {}
-    return data.get("seats") or {}
-
-
-def _compute_a_share_specific_for_one(trade_date: str, code: str) -> dict[str, float | None]:
-    """15 a_share_specific factors for one (date, code).
-
-    All factors share the GC-1 anti-leakage rule for announcements +
-    regulatory events (time filter).
-    """
-    ann = _announce_window(code, trade_date, days=5)
-    reg = _regulatory_window(code, trade_date, days=5)
-
-    has_reduction = float(any(a["annType"] == "reduction" for a in ann))
-    # ``has_earnings_surprise_pos_5d``: positive earnings OR turnaround
-    # (``扭亏``). The upstream classifier routes both into ``annType='earnings'``,
-    # so the catalog tuple (``earnings``, ``turnaround``) collapses to
-    # ``annType='earnings'`` in practice — see announcement_classifier.py.
-    # The dead first assignment below was the bug.
-    has_earnings_pos = float(any(
-        a["annType"] in ("earnings", "turnaround") for a in ann
-    ))
-    has_acquisition = float(any(a["annType"] == "acquisition" for a in ann))
-    has_investigation = float(any(a["annType"] == "investigation" for a in ann))
-    has_reg = float(bool(reg))
-
-    # in_monitor_list_recent: no scrape upstream (T2 placeholder) → NULL
-    monitor = None
-
-    # margin_short_chg_5d: same data shape as margin_balance_chg_5d but
-    # for the short side. The corpus carries margin_total_balance_* at
-    # market-level (not short-only), so this factor reads NULL per
-    # design until v1 ingests stock_margin_detail.
-    margin_short = None
-
-    # mkt_blast_rate / mkt_yesterday_lu_avg_ret / mkt_consecutive_max /
-    # mkt_limit_up_count: 4 market-level constants from marketsentimentdaily.
-    sent_row = query(
-        "SELECT limitUpCount, blastRate, consecutiveMax, yesterdayLuAvgRet "
-        "FROM marketsentimentdaily WHERE tradeDate = %s",
-        (trade_date,),
-    )
-    if sent_row:
-        sr = sent_row[0]
-        mkt_limit = float(sr["limitUpCount"]) if sr["limitUpCount"] is not None else None
-        mkt_blast = float(sr["blastRate"]) if sr["blastRate"] is not None else None
-        mkt_cons = float(sr["consecutiveMax"]) if sr["consecutiveMax"] is not None else None
-        mkt_yest = float(sr["yesterdayLuAvgRet"]) if sr["yesterdayLuAvgRet"] is not None else None
-    else:
-        mkt_limit = mkt_blast = mkt_cons = mkt_yest = None
-
-    # Seat factors. v1 has no per-seat revenue spine: the upstream
-    # ``regulatoryevent`` row carries only the listing reason in
-    # ``description``, not the seat names, and ``seat_mapping.json`` lists
-    # only two brokers. The previous v1 implementation wrote the same
-    # ``lhb_present_5d`` flag for all three seat factors — that gave the
-    # downstream model three identical features (collinearity).
-    #
-    # Fix (Phase 11 T4 R1): keep one factor that the L2 ingest will
-    # eventually be able to populate (``seat_mainforce_ratio``), and
-    # write it as NULL today because we genuinely have no numerator /
-    # denominator data. ``seat_retail_lhasa_ratio`` and
-    # ``seat_top1_concentration`` were removed from the catalog so the
-    # model never sees three identical columns again.
-    seat_mainforce = None  # see docstring; real per-seat ratio needs L2
-
-    # price_to_recent_high_pct: needs high_60d series; loaded by caller
-    # from the parquet. Caller writes this factor directly.
-    return {
-        "has_reduction_5d": has_reduction,
-        "has_earnings_surprise_pos_5d": has_earnings_pos,
-        "has_acquisition_5d": has_acquisition,
-        "has_investigation_5d": has_investigation,
-        "has_regulatory_letter_5d": has_reg,
-        "in_monitor_list_recent": monitor,
-        "margin_short_chg_5d": margin_short,
-        "mkt_blast_rate": mkt_blast,
-        "mkt_consecutive_max": mkt_cons,
-        "mkt_limit_up_count": mkt_limit,
-        "mkt_yesterday_lu_avg_ret": mkt_yest,
-        "seat_mainforce_ratio": seat_mainforce,
-        # price_to_recent_high_pct filled by caller (needs 60d series)
-        "price_to_recent_high_pct": None,
-    }
 
 
 # ---------------------------------------------------------------------------
@@ -624,6 +333,137 @@ def compute_all(date: str) -> dict[str, int]:
         if df is not None and not df.empty:
             histories[c] = df
 
+    # Pre-fetch market-level & universe-wide DB slices once instead of
+    # querying per-stock (4,000+ round-trips).
+    iso_date = _to_iso(date_yyyymmdd)
+
+    margin_rows = query(
+        "SELECT tradeDate, factorName, factorValue FROM dailyfactor "
+        "WHERE factorName IN ('margin_total_balance_sh', 'margin_total_balance_sz') "
+        "AND tradeDate <= %s "
+        "AND tradeDate >= DATE_FORMAT(DATE_SUB(%s, INTERVAL 5 DAY), '%%Y%%m%%d') "
+        "ORDER BY tradeDate DESC, factorName ASC",
+        (date_yyyymmdd, iso_date),
+    )
+    totals_by_date: dict[str, float] = {}
+    for r in margin_rows:
+        if r["factorValue"] is None:
+            continue
+        d = _norm_date(r["tradeDate"])
+        totals_by_date[d] = totals_by_date.get(d, 0.0) + float(r["factorValue"])
+    ordered_dates = sorted(totals_by_date, reverse=True)[:5]
+    mkt_margin_chg: float | None = None
+    if len(ordered_dates) >= 2:
+        latest = totals_by_date[ordered_dates[0]]
+        earliest = totals_by_date[ordered_dates[-1]]
+        if abs(earliest) > 1e-9:
+            mkt_margin_chg = (latest - earliest) / abs(earliest)
+
+    us_rows = query(
+        "SELECT factorValue FROM dailyfactor "
+        "WHERE factorName = 'us_futures_overnight_raw' AND tradeDate = %s",
+        (date_yyyymmdd,),
+    )
+    us_vals = sorted(r["factorValue"] for r in us_rows if r["factorValue"] is not None)
+    mkt_us_overnight = us_vals[len(us_vals) // 2] if us_vals else None
+
+    sent_rows = query(
+        "SELECT limitUpCount, blastRate, consecutiveMax, yesterdayLuAvgRet "
+        "FROM marketsentimentdaily WHERE tradeDate = %s",
+        (date_yyyymmdd,),
+    )
+    if sent_rows:
+        sr = sent_rows[0]
+        mkt_limit = float(sr["limitUpCount"]) if sr["limitUpCount"] is not None else None
+        mkt_blast = float(sr["blastRate"]) if sr["blastRate"] is not None else None
+        mkt_cons = float(sr["consecutiveMax"]) if sr["consecutiveMax"] is not None else None
+        mkt_yest = float(sr["yesterdayLuAvgRet"]) if sr["yesterdayLuAvgRet"] is not None else None
+    else:
+        mkt_limit = mkt_blast = mkt_cons = mkt_yest = None
+
+    cap_rows = query(
+        "SELECT code, factorValue FROM dailyfactor "
+        "WHERE factorName = 'main_capital_flow_raw' "
+        "AND tradeDate <= %s "
+        "AND tradeDate >= DATE_FORMAT(DATE_SUB(%s, INTERVAL 5 DAY), '%%Y%%m%%d')",
+        (date_yyyymmdd, iso_date),
+    )
+    cap_by_code: dict[str, list[float]] = {}
+    for r in cap_rows:
+        if r["factorValue"] is not None:
+            cap_by_code.setdefault(str(r["code"]), []).append(float(r["factorValue"]))
+
+    reg_rows = query(
+        "SELECT DISTINCT code, eventType FROM regulatoryevent "
+        "WHERE eventType IN ('lhb', 'regulatory_letter') "
+        "AND eventDate <= %s "
+        "AND eventDate >= DATE_FORMAT(DATE_SUB(%s, INTERVAL 5 DAY), '%%Y%%m%%d')",
+        (date_yyyymmdd, iso_date),
+    )
+    lhb_codes = {str(r["code"]) for r in reg_rows if r["eventType"] == "lhb"}
+    reg_codes = {str(r["code"]) for r in reg_rows if r["eventType"] == "regulatory_letter"}
+
+    ann_rows = query(
+        "SELECT DISTINCT code, annType FROM announcement "
+        "WHERE effectiveDate <= %s "
+        "AND effectiveDate >= DATE_FORMAT(DATE_SUB(%s, INTERVAL 5 DAY), '%%Y%%m%%d')",
+        (date_yyyymmdd, iso_date),
+    )
+    ann_by_code: dict[str, set[str]] = {}
+    for r in ann_rows:
+        ann_by_code.setdefault(str(r["code"]), set()).add(str(r["annType"]))
+
+    # Pre-compute industry-level momentum_5d, volume_amp, and return series
+    # from stock_list.parquet + histories (no extra external API needed).
+    industry_by_code: dict[str, str] = {}
+    stock_list_path = _REPO / "data" / "stock_list.parquet"
+    if stock_list_path.is_file():
+        try:
+            sl = pd.read_parquet(stock_list_path, columns=["code", "industry"])
+            for _, r in sl.iterrows():
+                ind = str(r.get("industry") or "").strip()
+                if ind and ind.lower() != "nan":
+                    industry_by_code[str(r["code"]).zfill(6)] = ind
+        except Exception as e:  # noqa: BLE001
+            log.warning("failed to load industry map: %s", e)
+
+    ind_ret_5d: dict[str, list[float]] = {}
+    ind_vol_amp: dict[str, list[float]] = {}
+    ind_daily_rets: dict[str, list[pd.Series]] = {}
+    stock_daily_rets: dict[str, pd.Series] = {}
+
+    for c, df_h in histories.items():
+        if df_h.empty or "close" not in df_h.columns:
+            continue
+        dates_norm = df_h["date"].astype(str).str.replace("-", "", regex=False).str[:8]
+        closes = pd.Series(df_h["close"].astype(float).values, index=dates_norm.values)
+        rets = closes.pct_change()
+        stock_daily_rets[c] = rets
+        ind = industry_by_code.get(c)
+        if not ind or date_yyyymmdd not in closes.index:
+            continue
+        ind_daily_rets.setdefault(ind, []).append(rets)
+        pos = closes.index.get_loc(date_yyyymmdd)
+        if isinstance(pos, (int, np.integer)) and pos >= 5:
+            prev5 = float(closes.iloc[pos - 5])
+            cur = float(closes.iloc[pos])
+            if prev5 > 0:
+                ind_ret_5d.setdefault(ind, []).append(cur / prev5 - 1.0)
+        if "amount" in df_h.columns and isinstance(pos, (int, np.integer)) and pos >= 19:
+            amts = df_h["amount"].astype(float)
+            mean20 = float(amts.iloc[pos - 19 : pos + 1].mean())
+            cur_amt = float(amts.iloc[pos])
+            if mean20 > 0:
+                ind_vol_amp.setdefault(ind, []).append(cur_amt / mean20)
+
+    sector_mom_map = {ind: float(np.mean(vals)) for ind, vals in ind_ret_5d.items() if vals}
+    sector_vol_map = {ind: float(np.mean(vals)) for ind, vals in ind_vol_amp.items() if vals}
+    sector_ret_series: dict[str, pd.Series] = {
+        ind: pd.concat(series_list, axis=1).mean(axis=1)
+        for ind, series_list in ind_daily_rets.items()
+        if series_list
+    }
+
     # ---- Step 1+2: per-stock raw factor values ----------------------------
     per_stock: dict[str, dict[str, float | None]] = {}
 
@@ -647,17 +487,64 @@ def compute_all(date: str) -> dict[str, int]:
             for fname in PARQUET_FACTOR_NAMES:
                 factors[fname] = None
 
-        # 6 capital
-        cap = _compute_capital_for_one(date_yyyymmdd, code)
-        factors.update(cap)
+        # 6 capital (batched)
+        cap_vals = cap_by_code.get(code)
+        main5 = sum(cap_vals) if cap_vals else None
+        retail5 = -main5 if main5 is not None else None
+        main_to_retail = (
+            main5 / (main5 + retail5)
+            if main5 is not None and retail5 is not None and abs(main5 + retail5) > 1e-9
+            else None
+        )
+        lhb_present = 1.0 if code in lhb_codes else 0.0
+        factors.update({
+            "main_capital_flow_5d": main5,
+            "retail_capital_flow_5d": retail5,
+            "main_to_retail_ratio": main_to_retail,
+            "lhb_present_5d": lhb_present,
+            "lhb_net_buy_5d": lhb_present,
+            "margin_balance_chg_5d": mkt_margin_chg,
+        })
 
         # 4 external
-        ext = _compute_external_for_one(date_yyyymmdd, code)
-        factors.update(ext)
+        ind = industry_by_code.get(code)
+        sec_mom = sector_mom_map.get(ind) if ind else None
+        sec_vol = sector_vol_map.get(ind) if ind else None
+        ind_beta: float | None = None
+        if ind and ind in sector_ret_series and code in stock_daily_rets:
+            s_ret = stock_daily_rets[code]
+            i_ret = sector_ret_series[ind]
+            aligned = pd.concat([s_ret, i_ret], axis=1).dropna()
+            aligned = aligned.loc[aligned.index <= date_yyyymmdd].tail(20)
+            if len(aligned) >= 10:
+                var_i = float(aligned.iloc[:, 1].var())
+                if var_i > 1e-12:
+                    cov_si = float(aligned.iloc[:, 0].cov(aligned.iloc[:, 1]))
+                    ind_beta = _safe_float(cov_si / var_i)
+        factors.update({
+            "sector_momentum_5d": _safe_float(sec_mom),
+            "sector_volume_amp": _safe_float(sec_vol),
+            "us_futures_overnight": mkt_us_overnight,
+            "industry_beta_20d": ind_beta,
+        })
 
         # 14 a_share_specific (price_to_recent_high_pct already set)
-        asp = _compute_a_share_specific_for_one(date_yyyymmdd, code)
-        factors.update(asp)
+        ann_types = ann_by_code.get(code, set())
+        factors.update({
+            "has_reduction_5d": float("reduction" in ann_types),
+            "has_earnings_surprise_pos_5d": float(bool(ann_types & {"earnings", "turnaround"})),
+            "has_acquisition_5d": float("acquisition" in ann_types),
+            "has_investigation_5d": float("investigation" in ann_types),
+            "has_regulatory_letter_5d": float(code in reg_codes),
+            "in_monitor_list_recent": None,
+            "margin_short_chg_5d": None,
+            "mkt_blast_rate": mkt_blast,
+            "mkt_consecutive_max": mkt_cons,
+            "mkt_limit_up_count": mkt_limit,
+            "mkt_yesterday_lu_avg_ret": mkt_yest,
+            "seat_mainforce_ratio": None,
+            "price_to_recent_high_pct": factors.get("price_to_recent_high_pct"),
+        })
 
         per_stock[code] = factors
 

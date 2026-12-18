@@ -93,16 +93,61 @@ python scripts/package_up.py --include-daily   # 额外把 data/daily 打进包�
 
 ## 3. 部署步骤
 
+### 3.0 服务器前置条件（部署前逐项确认）
+
+| 项 | 要求 | 说明 |
+|---|---|---|
+| Node.js | ≥ 18（推荐 20/22 LTS） | `npm ci` / `npx next build` / `npm start` 均需要 |
+| MySQL | 8.x | 库必须已创建；21 张业务表由 `npx prisma migrate deploy` 建立 |
+| Python | 3.10+ | **运行时必需**：行情守护进程、因子流水线（backfill/retrain/predict/backtest）、报告生成、因子分析接口均以子进程调用 Python |
+| Python 依赖 | `scripts/requirements.txt` | `pip install -r scripts/requirements.txt` |
+| 端口 | 3855 | 页面 + API + `/realtime/ws` + `/healthz` 共用同一端口；需在安全组/防火墙放行 |
+| 磁盘 | ≥ 10 GB | `data/daily` 1.2 GiB + `node_modules` 约 0.5 GB + `.next` 约 0.2 GB + MySQL 数据 |
+| 内存 | ≥ 4 GB（8 GB 更稳） | DuckDB 扫描 parquet 与 LightGBM 训练是内存大户 |
+| 出网 | 需能访问 akshare / baostock / 行情源 | 必要时在「管理配置 → 网络代理」配置，或设 `STOCK_PROXY_URL` |
+| 进程守护 | systemd / pm2 | `npm start` 退出即服务中断 |
+
+### 3.1 服务器目录布局（硬约束）
+
+初始化与因子流水线用 `path.resolve(process.cwd(), "..")` 定位仓库根，
+因此 `data/` 必须是 `platform/` 的**同级兄弟目录**：
+
+```
+/opt/stock/
+├── platform/     ← Up/platform
+├── scripts/      ← Up/scripts（PYTHONPATH 指向这里）
+├── data/         ← Up/data + 同步过来的 data/daily
+└── docs/
+```
+
+只把 `Up/platform` 单独拎过去会导致 `scripts/` 找不到，所有 Python 功能静默失效。
+
+### 3.2 同步 data/daily 的参数语义
+
+`Up/sync-data.sh` / `Up/sync-data.ps1` 的第一个参数是**远端仓库根**，
+脚本内部会自行拼上 `data/daily`：
+
+```bash
+# ✅ 正确：仓库根（同时包含 platform/ 与 data/ 的那一层）
+bash Up/sync-data.sh user@cloud-host /opt/stock
+
+# ❌ 错误：会得到 /opt/stock/data/data/daily，初始化页提示「无源」
+bash Up/sync-data.sh user@cloud-host /opt/stock/data
+```
+
+### 3.3 执行命令
+
 ```bash
 cd /path/to/Stock
 git pull                                   # 拉取到 ffef7bf 或更新版本
 
 cd platform
-npm ci                                     # 依赖未变，可跳过
+npm ci                                     # 依赖未变，可跳过；切勿带 NODE_ENV=production
+npx prisma generate                        # 生成 Prisma Client
 npx prisma migrate deploy                   # 本次 schema 无变更；全新库必须执行以建 21 张表
 
 npx next build                             # 见下方"坑 1"
-npm start                                  # tsx server.ts --prod，监听 9001
+npm start                                  # tsx server.ts --prod，监听 3855
 ```
 
 若云端不使用 git，而是 rsync/scp 同步文件，请同步第 1 节列出的全部路径，并额外同步两个被修改的文件：
@@ -133,11 +178,17 @@ npm start                                  # tsx server.ts --prod，监听 9001
 - `platform/.env` 中 `DATABASE_URL` 需指向云端 MySQL（示例：`mysql://user:pass@127.0.0.1:3306/stock_platform`）。
 - 初始化页面需要 `report:config` 权限才能访问；RBAC 步骤会自动补齐 `admin` / `viewer` 账号的角色与权限关联，**但不会修改已有账号密码**。若云端 admin 账号密码与本地不同，请用云端实际密码登录。
 
+### 坑 4：`npm ci` 时不要带 `NODE_ENV=production`
+
+npm 在 `NODE_ENV=production` 下会自动 `--omit=dev`，于是 `tsx`、`typescript`、
+`prisma` CLI 装不上——`npm start`（`tsx server.ts --prod`）立即崩溃，`next build`
+的类型检查也无法完成。`NODE_ENV=production` 只在**运行**阶段设置。
+
 ---
 
 ## 4. 执行初始化
 
-1. 浏览器打开 `http://<云端IP>:9001/`，用 admin 登录。
+1. 浏览器打开 `http://<云端IP>:3855/`，用 admin 登录。
 2. 进入 **管理配置 → 数据初始化**（`/admin/init`）。
 3. 页面确认三块信息：
    - 顶部指标卡：数据表数量、数据库总行数、可初始化步骤数、种子快照行数、日线 parquet 数等；
@@ -171,18 +222,18 @@ npm start                                  # tsx server.ts --prod，监听 9001
 
 ```bash
 # 1) 进程存活
-curl -s http://127.0.0.1:9001/healthz
+curl -s http://127.0.0.1:3855/healthz
 
 # 2) 登录并取 Cookie
-curl -s -c /tmp/sp_cookie.txt -X POST http://127.0.0.1:9001/api/auth/login \
+curl -s -c /tmp/sp_cookie.txt -X POST http://127.0.0.1:3855/api/auth/login \
   -H 'Content-Type: application/json' \
   -d '{"username":"admin","password":"<云端密码>"}'
 
 # 3) 查看各表行数与步骤可用性
-curl -s -b /tmp/sp_cookie.txt http://127.0.0.1:9001/api/admin/init
+curl -s -b /tmp/sp_cookie.txt http://127.0.0.1:3855/api/admin/init
 
 # 4) 手工触发一次（幂等，可安全重跑）
-curl -s -b /tmp/sp_cookie.txt -X POST http://127.0.0.1:9001/api/admin/init
+curl -s -b /tmp/sp_cookie.txt -X POST http://127.0.0.1:3855/api/admin/init
 ```
 
 全新数据库执行一次后的期望值：

@@ -1,6 +1,9 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  // Allow an isolated build output dir (e.g. NEXT_DIST_DIR=.next-walk) so a
+  // second instance can build/run without touching a live dev server's .next.
+  distDir: process.env.NEXT_DIST_DIR || ".next",
   // Cloud/server hardening + payload trimming.
   poweredByHeader: false,
   compress: true,
@@ -27,7 +30,7 @@ const nextConfig = {
     return config;
   },
   experimental: {
-    optimizePackageImports: ["antd", "@ant-design/icons"]
+    optimizePackageImports: ["antd", "@ant-design/icons", "echarts", "dayjs"]
   },
   async headers() {
     return [
@@ -36,6 +39,7 @@ const nextConfig = {
         headers: [
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          { key: "X-Frame-Options", value: "DENY" },
         ],
       },
     ];

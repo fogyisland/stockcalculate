@@ -406,7 +406,7 @@ def run_backtest(
     # Persist per-strategy detail parquet (trades + skips + daily pnl).
     rows_to_insert: list[tuple] = []
     pred_map = (
-        preds_df.set_index("code")["predClass"].to_dict()
+        preds_df.set_index(["tradeDate", "code"])["predClass"].to_dict()
         if not preds_df.empty else {}
     )
     for sid in STRATEGIES:
@@ -416,7 +416,7 @@ def run_backtest(
         dates = per_strategy_dates
         # Annotate trades with predClass for hit_rate_strong.
         for t in trades:
-            t["pred_class"] = pred_map.get(t["code"], "")
+            t["pred_class"] = pred_map.get((t["entry_date"], t["code"]), "")
             t["strategy"] = sid
 
         cum_returns = (
@@ -488,7 +488,7 @@ def run_backtest(
     for sid in STRATEGIES:
         for t in per_strategy_trades[sid]:
             t["strategy"] = sid
-            t["pred_class"] = preds_df.set_index("code")["predClass"].to_dict().get(t["code"], "")
+            t["pred_class"] = pred_map.get((t["entry_date"], t["code"]), "")
             all_combined.append(t)
         for s in per_strategy_skips[sid]:
             all_combined.append({

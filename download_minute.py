@@ -1,5 +1,6 @@
 """下载指定股票 5 分钟线并生成 10 分钟线。"""
 
+import os
 from pathlib import Path
 import time
 import pandas as pd
@@ -79,7 +80,9 @@ def load_progress() -> pd.DataFrame:
 
 
 def save_progress(progress: pd.DataFrame) -> None:
-    progress.to_parquet(PROGRESS_PATH, index=False)
+    tmp = PROGRESS_PATH.with_suffix(".parquet.tmp")
+    progress.to_parquet(tmp, index=False)
+    os.replace(tmp, PROGRESS_PATH)
 
 
 def load_codes() -> list[str]:
@@ -100,34 +103,52 @@ def main() -> None:
     progress = load_progress()
     done = set(progress["code"].astype(str).str.zfill(6))
     append_log(f"start, total={len(codes)}, done={len(done)}")
+    dirty = 0
 
-    for i, code in enumerate(codes, 1):
-        if code in done:
-            continue
-        try:
-            df5 = fetch_one(code)
-        except Exception as e:  # noqa: BLE001
-            append_log(f"FAIL {code}: {e}")
-            time.sleep(3)
-            continue
+    try:
+        for i, code in enumerate(codes, 1):
+            if code in done:
+                continue
+            try:
+                df5 = fetch_one(code)
+            except Exception as e:  # noqa: BLE001
+                append_log(f"FAIL {code}: {e}")
+                time.sleep(3)
+                continue
 
-        if df5.empty:
-            append_log(f"EMPTY {code}")
-            progress.loc[len(progress)] = [code, 0, 0]
+            if df5.empty:
+                append_log(f"EMPTY {code}")
+                progress.loc[len(progress)] = [code, 0, 0]
+                dirty += 1
+                if dirty >= 20:
+                    save_progress(progress)
+                    dirty = 0
+                continue
+
+            out5 = MINUTE_DIR / f"{code}_5m.parquet"
+            tmp5 = out5.with_suffix(".parquet.tmp")
+            df5.to_parquet(tmp5, index=False)
+            os.replace(tmp5, out5)
+
+            df10 = resample_10m(df5)
+            if not df10.empty:
+                MINUTE_10M_DIR.mkdir(parents=True, exist_ok=True)
+                out10 = MINUTE_10M_DIR / f"{code}_10m.parquet"
+                tmp10 = out10.with_suffix(".parquet.tmp")
+                df10.to_parquet(tmp10, index=False)
+                os.replace(tmp10, out10)
+            progress.loc[len(progress)] = [code, len(df5), len(df10)]
+            dirty += 1
+            if dirty >= 20:
+                save_progress(progress)
+                dirty = 0
+            append_log(f"{i}/{len(codes)} {code} 5m={len(df5)} 10m={len(df10)}")
+            time.sleep(1)
+
+        append_log("done")
+    finally:
+        if dirty > 0:
             save_progress(progress)
-            continue
-
-        df5.to_parquet(MINUTE_DIR / f"{code}_5m.parquet", index=False)
-        df10 = resample_10m(df5)
-        if not df10.empty:
-            MINUTE_10M_DIR.mkdir(parents=True, exist_ok=True)
-            df10.to_parquet(MINUTE_10M_DIR / f"{code}_10m.parquet", index=False)
-        progress.loc[len(progress)] = [code, len(df5), len(df10)]
-        save_progress(progress)
-        append_log(f"{i}/{len(codes)} {code} 5m={len(df5)} 10m={len(df10)}")
-        time.sleep(1)
-
-    append_log("done")
 
 
 if __name__ == "__main__":

@@ -12,6 +12,13 @@ export function getSessionExpiry(): Date {
   return new Date(Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000);
 }
 
+function isCookieSecure(): boolean {
+  const override = process.env.COOKIE_SECURE;
+  if (override === "true") return true;
+  if (override === "false") return false;
+  return process.env.NODE_ENV === "production";
+}
+
 export async function setSessionCookie(token: string, expiresAt: Date): Promise<void> {
   const store = await cookies();
   store.set(COOKIE_NAME, token, {
@@ -19,7 +26,7 @@ export async function setSessionCookie(token: string, expiresAt: Date): Promise<
     sameSite: "lax",
     path: "/",
     expires: expiresAt,
-    secure: process.env.NODE_ENV === "production"
+    secure: isCookieSecure()
   });
 }
 

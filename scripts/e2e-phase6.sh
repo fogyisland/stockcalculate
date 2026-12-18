@@ -20,7 +20,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-BASE="${BASE:-http://localhost:9001}"
+BASE="${BASE:-http://localhost:3855}"
 C_ADMIN="/tmp/c-admin.txt"
 C_RESEARCHER="/tmp/c-researcher.txt"
 
@@ -76,7 +76,7 @@ phase "2/5 next build" \
 # one before the curl matrix, regardless of whether `pgrep` shows one.
 #
 # Windows: `pkill` is not in Git-Bash; we use `taskkill` (built-in) on the PID
-# holding port 9001.  POSIX: we fall back to `pkill -f "next dev"`.
+# holding port 3855.  POSIX: we fall back to `pkill -f "next dev"`.
 phase "3/5 dev server (kill stale + restart)" \
   bash -c '
     set -e
@@ -99,7 +99,7 @@ phase "3/5 dev server (kill stale + restart)" \
         echo "[kill] pkill next dev (POSIX)"
       fi
     }
-    kill_port_holder 9001
+    kill_port_holder 3855
     sleep 3
     # clear stale .next cache so dev rebuilds cleanly
     rm -rf platform/.next/cache 2>/dev/null || true
@@ -112,10 +112,10 @@ phase "3/5 dev server (kill stale + restart)" \
     # wait for readiness (up to 90s — first webpack compile can be slow)
     for i in $(seq 1 90); do
       sleep 1
-      code=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:9001/" 2>/dev/null || echo "000")
+      code=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:3855/" 2>/dev/null || echo "000")
       if [[ "$code" =~ ^(200|307|308)$ ]]; then
         # additional warmup: hit /api/auth/login with a valid user so all routes compile
-        ready=$(curl -s -o /dev/null -w "%{http_code}" -X POST "http://localhost:9001/api/auth/login" \
+        ready=$(curl -s -o /dev/null -w "%{http_code}" -X POST "http://localhost:3855/api/auth/login" \
           -H "Content-Type: application/json" --data-binary "{\"username\":\"admin\",\"password\":\"admin\"}")
         if [[ "$ready" =~ ^(200|201)$ ]]; then
           echo "[dev] ready after ${i}s; auth also returns $ready"
@@ -166,7 +166,7 @@ RESEARCHER_ID=$(curl -s -b "$C_RESEARCHER" "$BASE/api/auth/me" | python -c 'impo
 echo "  researcher id=$RESEARCHER_ID"
 # swap ownership atomically (reversed in cleanup block)
 mysql_cmd() {
-  /e/mysql/bin/mysql.exe -u root -pAdmin909217 stock_platform -N -e "$1" 2>/dev/null
+  MYSQL_PWD="${DB_PASSWORD:?Set DB_PASSWORD}" /e/mysql/bin/mysql.exe -u "${DB_USER:-root}" stock_platform -N -e "$1" 2>/dev/null
 }
 mysql_cmd "UPDATE BacktestRun SET userId=$RESEARCHER_ID WHERE runId='$RUN_ID';"
 mysql_cmd "UPDATE BacktestRun SET userId=NULL WHERE runId!='$RUN_ID';" >/dev/null  # isolate (other researcher's rows)

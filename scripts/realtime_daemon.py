@@ -165,7 +165,10 @@ class QuoteDaemon:
         df: pd.DataFrame | None = None
         for attempt in range(3):
             try:
-                df = await loop.run_in_executor(None, ak.stock_zh_a_spot_em)
+                df = await asyncio.wait_for(
+                    loop.run_in_executor(None, ak.stock_zh_a_spot_em),
+                    timeout=15.0,
+                )
                 break
             except Exception as e:
                 last_err = e
@@ -238,7 +241,7 @@ class QuoteDaemon:
     async def _broadcast(self, msg: dict[str, Any]) -> None:
         if not self.clients:
             return
-        data = json.dumps(msg, ensure_ascii=False)
+        data = json.dumps(msg, ensure_ascii=False, allow_nan=False)
         await asyncio.gather(
             *(self._safe_send(c, data) for c in list(self.clients)),
             return_exceptions=True,
@@ -250,6 +253,8 @@ class QuoteDaemon:
             await client.send(data)
         except websockets.exceptions.ConnectionClosed:
             log.debug("client closed before send completed")
+        except Exception as e:  # noqa: BLE001
+            log.warning("unexpected send error: %s", e)
 
     # ── WS handler ───────────────────────────────────────────────────────
 

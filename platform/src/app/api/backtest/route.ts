@@ -1,8 +1,8 @@
 import path from "path";
 import { promises as fs } from "fs";
 import { NextRequest, NextResponse } from "next/server";
-import { DuckDBInstance } from "@duckdb/node-api";
 import { prisma } from "@/lib/prisma";
+import { dataService } from "@/lib/data-service";
 import { apiHandler } from "@/lib/api-error";
 import { requirePermission } from "@/lib/auth";
 import type { BacktestListResponse } from "@/lib/backtest-types";
@@ -38,8 +38,10 @@ export const runtime = "nodejs";
 export const GET = apiHandler(async (req: NextRequest) => {
   const session = await requirePermission("backtest:run");
   const { searchParams } = new URL(req.url);
-  const limit = Math.min(Math.max(parseInt(searchParams.get("limit") ?? "20", 10), 1), 100);
-  const page = Math.max(parseInt(searchParams.get("page") ?? "1", 10), 1);
+  const rawLimit = Number(searchParams.get("limit") ?? "20");
+  const rawPage = Number(searchParams.get("page") ?? "1");
+  const limit = Math.min(Math.max(Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 20, 1), 100);
+  const page = Math.max(Number.isFinite(rawPage) ? Math.trunc(rawPage) : 1, 1);
   const skip = (page - 1) * limit;
 
   const [runs, total] = await Promise.all([
@@ -104,9 +106,7 @@ async function countParquetRows(detailPath: string | null): Promise<number> {
     return 0;
   }
   try {
-    const instance = await DuckDBInstance.create();
-    const conn = await instance.connect();
-    try {
+    return await dataService.withReadConnection(async (conn) => {
       const escaped = absPath.replace(/\\/g, "/").replace(/'/g, "''");
       const reader = await conn.runAndReadAll(
         `SELECT COUNT(*)::BIGINT AS n FROM read_parquet('${escaped}')`,
@@ -114,15 +114,7 @@ async function countParquetRows(detailPath: string | null): Promise<number> {
       const rows = reader.getRowObjects() as Array<{ n: bigint | number }>;
       const n = rows[0]?.n ?? 0;
       return Number(n);
-    } finally {
-      // closeSync is fire-and-forget for one-shot reads; the connection will be
-      // garbage-collected even if close throws.
-      try {
-        conn.closeSync();
-      } catch {
-        /* ignore */
-      }
-    }
+    });
   } catch (e) {
     console.warn(`[backtest list] parquet count failed for ${detailPath}:`, e);
     return 0;

@@ -45,10 +45,8 @@ FACTORS = [
     # A 股生态 - 监管 (2)
     ("has_regulatory_letter_5d", "a_share_specific", "5d 内是否收监管函", "akshare:circular"),
     ("in_monitor_list_recent", "a_share_specific", "是否在最近一期监控名单", "scrape:szse_sse"),
-    # A 股生态 - 龙虎席位 (3)
+    # A 股生态 - 龙虎席位 (1; seat_retail_lhasa_ratio & seat_top1_concentration retired per T4 R1)
     ("seat_mainforce_ratio", "a_share_specific", "游资席位净买入 / 总净买入", "akshare:lhb+seat_mapping"),
-    ("seat_retail_lhasa_ratio", "a_share_specific", "拉萨天团席位占比", "akshare:lhb+seat_mapping"),
-    ("seat_top1_concentration", "a_share_specific", "买一金额 / 买一到买五总和", "akshare:lhb"),
     # A 股生态 - 公告 (4)
     ("has_reduction_5d", "a_share_specific", "5d 内是否有减持公告", "akshare:announcement"),
     ("has_earnings_surprise_pos_5d", "a_share_specific", "业绩预增/扭亏", "akshare:announcement"),

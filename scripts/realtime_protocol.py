@@ -6,10 +6,12 @@ and Node WS bridge (and ultimately browser clients).
 from __future__ import annotations
 
 from datetime import datetime
+import math
+import os
 from typing import Any
 from zoneinfo import ZoneInfo
 
-WS_HOST = "0.0.0.0"
+WS_HOST = os.environ.get("REALTIME_WS_HOST", "127.0.0.1")
 WS_PORT = 8765
 
 POLL_INTERVAL_SECONDS = 3.0
@@ -58,30 +60,52 @@ AKSHARE_COL_MAP = {
 }
 
 
+def _finite_float(val: Any, field: str) -> float:
+    f = float(val)
+    if not math.isfinite(f):
+        raise ValueError(f"non-finite {field}: {val!r}")
+    return f
+
+
 def quote_to_dict(row: dict, timestamp_ms: int) -> dict:
     """Convert a single akshare row dict to the wire-format Quote."""
+    vol = float(row["volume"])
+    if not math.isfinite(vol):
+        raise ValueError(f"non-finite volume: {row['volume']!r}")
     return {
         "code": str(row["code"]),
         "name": str(row["name"]),
-        "price": float(row["price"]),
-        "open": float(row["open"]),
-        "high": float(row["high"]),
-        "low": float(row["low"]),
-        "prev_close": float(row["prev_close"]),
-        "volume": int(row["volume"]),
-        "amount": float(row["amount"]),
+        "price": _finite_float(row["price"], "price"),
+        "open": _finite_float(row["open"], "open"),
+        "high": _finite_float(row["high"], "high"),
+        "low": _finite_float(row["low"], "low"),
+        "prev_close": _finite_float(row["prev_close"], "prev_close"),
+        "volume": int(vol),
+        "amount": _finite_float(row["amount"], "amount"),
         "timestamp": timestamp_ms,
     }
 
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
+# Major A-share market closure dates (YYYY-MM-DD). Extendable via
+# STOCK_HOLIDAYS="YYYY-MM-DD,YYYY-MM-DD".
+CN_MARKET_HOLIDAYS: set[str] = {
+    "2026-01-01", "2026-01-02",
+    "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20", "2026-02-23",
+    "2026-04-06", "2026-05-01", "2026-05-04", "2026-05-05",
+    "2026-06-19", "2026-09-25",
+    "2026-10-01", "2026-10-02", "2026-10-05", "2026-10-06", "2026-10-07",
+}
+_extra_holidays = os.environ.get("STOCK_HOLIDAYS", "")
+if _extra_holidays:
+    CN_MARKET_HOLIDAYS.update(h.strip() for h in _extra_holidays.split(",") if h.strip())
+
 
 def is_trading_time(now: datetime | None = None) -> bool:
     """True if `now` (default: current Shanghai time) is in A-share trading hours.
 
-    Mon-Fri 9:30-11:30 / 13:00-15:00. Holidays not recognized — non-trading
-    days just yield prev_close quotes from akshare, which the UI flags.
+    Mon-Fri 9:30-11:30 / 13:00-15:00, excluding configured A-share holidays.
     """
     if now is None:
         now = datetime.now(SHANGHAI)
@@ -92,6 +116,8 @@ def is_trading_time(now: datetime | None = None) -> bool:
 
     weekday = now.weekday()  # Mon=0, ..., Sun=6
     if weekday >= 5:
+        return False
+    if now.strftime("%Y-%m-%d") in CN_MARKET_HOLIDAYS:
         return False
 
     minutes = now.hour * 60 + now.minute

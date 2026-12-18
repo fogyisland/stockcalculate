@@ -62,17 +62,17 @@ def main():
         print(f"login failed: {lg.error_msg}", file=sys.stderr)
         sys.exit(2)
 
-    rs = bs.query_adjust_factor(code=full_code)
-    if rs.error_code != "0":
-        print(f"query failed: {rs.error_msg}", file=sys.stderr)
+    try:
+        rs = bs.query_adjust_factor(code=full_code)
+        if rs.error_code != "0":
+            print(f"query failed: {rs.error_msg}", file=sys.stderr)
+            sys.exit(3)
+
+        rows = []
+        while (rs.error_code == "0") and rs.next():
+            rows.append(rs.get_row_data())
+    finally:
         bs.logout()
-        sys.exit(3)
-
-    rows = []
-    while (rs.error_code == "0") and rs.next():
-        rows.append(rs.get_row_data())
-
-    bs.logout()
 
     if not rows:
         print(f"no adjust factors for {code}", file=sys.stderr)

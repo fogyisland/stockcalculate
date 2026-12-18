@@ -16,8 +16,8 @@ export const POST = withApiErrorMapping<{ id: string }>(async (req, ctx) => {
   }
 
   const body = (await req.json().catch(() => null)) as { password?: string } | null;
-  if (!body || typeof body.password !== "string" || body.password.length < 6) {
-    return NextResponse.json({ error: "password length >= 6" }, { status: 400 });
+  if (!body || typeof body.password !== "string" || body.password.length < 6 || body.password.length > 128) {
+    return NextResponse.json({ error: "password length must be 6-128" }, { status: 400 });
   }
 
   const existing = await prisma.user.findUnique({ where: { id } });

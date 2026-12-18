@@ -1,13 +1,13 @@
 /**
  * Unified HTTP entrypoint: Next.js pages/APIs and the realtime WS bridge share
- * one port (default 9001). Realtime is mounted under virtual directories:
- *   - ws://<host>:9001/realtime/ws               (WebSocket)
- *   - http://<host>:9001/realtime/bridge/snapshot (internal bridge snapshot)
- *   - http://<host>:9001/realtime/bridge/healthz  (health probe)
- *   - http://<host>:9001/healthz                  (process liveness probe)
+ * one port (default 3855). Realtime is mounted under virtual directories:
+ *   - ws://<host>:3855/realtime/ws               (WebSocket)
+ *   - http://<host>:3855/realtime/bridge/snapshot (internal bridge snapshot)
+ *   - http://<host>:3855/realtime/bridge/healthz  (health probe)
+ *   - http://<host>:3855/healthz                  (process liveness probe)
  *
  * 说明：9002 被同机其他项目（E:\ToolDevelop\Stockbouns）的 Next 应用占用，
- * 因此不再单独开实时端口，所有页面与服务统一走 PORT（默认 9001）。
+ * 因此不再单独开实时端口，所有页面与服务统一走 PORT（默认 3855）。
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "http";
 import { parse } from "url";
@@ -17,7 +17,7 @@ const isProd =
 const dev = !isProd;
 Object.assign(process.env, { NODE_ENV: dev ? "development" : "production" });
 
-const port = Number(process.env.PORT ?? 9001);
+const port = Number(process.env.PORT ?? 3855);
 const hostname = process.env.HOST ?? "0.0.0.0";
 
 function describeError(err: unknown): string {

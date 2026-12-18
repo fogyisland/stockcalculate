@@ -9,8 +9,9 @@ const VALID: TaskName[] = ["stock_list", "daily", "minute", "adjust_factors"];
 
 export const POST = withApiErrorMapping(async (req: NextRequest) => {
   await requirePermission("job:run");
-  const { taskName } = await req.json();
-  if (!VALID.includes(taskName)) {
+  const body = (await req.json().catch(() => ({}))) as { taskName?: TaskName };
+  const taskName = body.taskName;
+  if (!taskName || !VALID.includes(taskName)) {
     return NextResponse.json({ error: "invalid taskName" }, { status: 400 });
   }
   const job = await JobManager.getInstance().triggerManual(taskName);

@@ -74,11 +74,13 @@ def compute_correlation_matrix(
         return pd.DataFrame()
 
     ph = ",".join(["%s"] * len(factor_names))
+    date_ph = ",".join(["%s"] * len(present))
     rows = query(
         f"SELECT tradeDate, code, factorName, factorZscore "
         f"FROM dailyfactor "
-        f"WHERE factorName IN ({ph}) AND factorZscore IS NOT NULL",
-        tuple(factor_names),
+        f"WHERE factorName IN ({ph}) AND tradeDate IN ({date_ph}) "
+        f"AND factorZscore IS NOT NULL",
+        tuple(factor_names) + tuple(present),
     )
     if not rows:
         log.warning("no zscore rows")

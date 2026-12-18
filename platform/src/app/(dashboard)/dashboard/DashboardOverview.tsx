@@ -115,6 +115,7 @@ interface QuickLinkDef {
   icon: ReactNode;
   title: string;
   desc: string;
+  permission: string;
 }
 
 const QUICK_LINKS: QuickLinkDef[] = [
@@ -122,25 +123,29 @@ const QUICK_LINKS: QuickLinkDef[] = [
     href: "/data",
     icon: <DatabaseFilled />,
     title: "数据浏览",
-    desc: "逐只查看 K 线与估值"
+    desc: "逐只查看 K 线与估值",
+    permission: "data:read"
   },
   {
     href: "/screener",
     icon: <FilterOutlined />,
     title: "选股器",
-    desc: "按行业与指标筛选标的"
+    desc: "按行业与指标筛选标的",
+    permission: "screener:run"
   },
   {
     href: "/backtest",
     icon: <FundProjectionScreenOutlined />,
     title: "回测",
-    desc: "验证策略净值与回撤"
+    desc: "验证策略净值与回撤",
+    permission: "backtest:run"
   },
   {
     href: "/realtime",
     icon: <ThunderboltOutlined />,
     title: "实时行情",
-    desc: "盘中报价与分时"
+    desc: "盘中报价与分时",
+    permission: "realtime:read"
   }
 ];
 
@@ -199,14 +204,15 @@ function CoveragePanel({ stats }: { stats: DashboardStats }) {
   );
 }
 
-function QuickLinksPanel() {
+function QuickLinksPanel({ permissions }: { permissions: string[] }) {
+  const allowed = QUICK_LINKS.filter((entry) => permissions.includes(entry.permission));
   return (
     <section className="panel">
       <div className="panel-head">
         <h2 className="panel-title">快捷入口</h2>
       </div>
       <div className="quick-grid">
-        {QUICK_LINKS.map((entry) => (
+        {allowed.map((entry) => (
           <Link href={entry.href} className="quick-link" key={entry.href}>
             <span className="quick-link-icon">{entry.icon}</span>
             <span>
@@ -302,13 +308,14 @@ const JOB_COLUMNS: TableProps<JobRecord>["columns"] = [
   }
 ];
 
-export function DashboardOverview() {
+export function DashboardOverview({ permissions = [] }: { permissions?: string[] }) {
   const { message } = App.useApp();
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const requestSeqRef = useRef(0);
+  const lastFetchAtRef = useRef(0);
 
   const refresh = useCallback(
     async (manual = false) => {
@@ -319,6 +326,7 @@ export function DashboardOverview() {
         if (!response.ok) throw new Error(httpStatusFallback(response.status, "加载概览"));
         const data: DashboardStats = await response.json();
         if (seq !== requestSeqRef.current) return;
+        lastFetchAtRef.current = Date.now();
         setStats(data);
         setError(null);
         if (manual) message.success("数据已刷新");
@@ -341,7 +349,9 @@ export function DashboardOverview() {
   useEffect(() => {
     void refresh();
     const tick = () => {
-      if (document.visibilityState === "visible") void refresh();
+      if (document.visibilityState !== "visible") return;
+      if (Date.now() - lastFetchAtRef.current < 10_000) return;
+      void refresh();
     };
     const timer = setInterval(tick, 30_000);
     document.addEventListener("visibilitychange", tick);
@@ -384,11 +394,17 @@ export function DashboardOverview() {
             }
           />
         ) : (
-          <div className="kpi-grid">
-            {[0, 1, 2, 3].map((slot) => (
-              <div className="kpi-card" key={slot} style={{ minHeight: 112 }} />
-            ))}
-          </div>
+          <>
+            <div className="kpi-grid" aria-busy="true" aria-label="正在加载平台概览">
+              {[0, 1, 2, 3].map((slot) => (
+                <div className="kpi-card kpi-skeleton" key={slot} style={{ minHeight: 112 }} />
+              ))}
+            </div>
+            <div className="overview-split">
+              <div className="panel kpi-skeleton" style={{ minHeight: 220 }} />
+              <div className="panel kpi-skeleton" style={{ minHeight: 220 }} />
+            </div>
+          </>
         )}
       </div>
     );
@@ -463,17 +479,19 @@ export function DashboardOverview() {
 
       <div className="overview-split">
         <CoveragePanel stats={stats} />
-        <QuickLinksPanel />
+        <QuickLinksPanel permissions={permissions} />
       </div>
 
       <section className="panel">
         <div className="panel-head">
           <h2 className="panel-title">最近任务</h2>
-          <Link href="/jobs">
-            <Button type="link" size="small" style={{ paddingRight: 0 }}>
-              查看全部任务
-            </Button>
-          </Link>
+          {permissions.includes("job:run") ? (
+            <Link href="/jobs">
+              <Button type="link" size="small" style={{ paddingRight: 0 }}>
+                查看全部任务
+              </Button>
+            </Link>
+          ) : null}
         </div>
         <Table<JobRecord>
           rowKey="id"

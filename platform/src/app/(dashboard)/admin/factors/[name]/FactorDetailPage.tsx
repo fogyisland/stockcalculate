@@ -88,7 +88,7 @@ export default function FactorDetailPage({ factorName }: { factorName: string })
 
   if (err) {
     return (
-      <div style={{ padding: 24 }}>
+      <div className="page-stack">
         {backLink}
         <Alert
           type="error"
@@ -105,7 +105,7 @@ export default function FactorDetailPage({ factorName }: { factorName: string })
   }
   if (!data) {
     return (
-      <div style={{ padding: 24 }}>
+      <div className="page-stack">
         {backLink}
         <Card>
           <Skeleton active paragraph={{ rows: 6 }} />
@@ -119,27 +119,31 @@ export default function FactorDetailPage({ factorName }: { factorName: string })
 
   const icStats = computeIcStats(data.icSeries);
   const icMean = icStats.mean;
-  const icColor = icMean === null ? undefined : icMean >= 0 ? "#cf1322" : "#389e0d";
-  const lsColor = data.longShortCumRet >= 0 ? "#cf1322" : "#389e0d";
+  const icColor = icMean === null ? undefined : icMean >= 0 ? "var(--up)" : "var(--down)";
+  const lsColor = data.longShortCumRet >= 0 ? "var(--up)" : "var(--down)";
 
   return (
-    <div style={{ padding: 24 }}>
-      {backLink}
-      <h2 style={{ marginTop: 0 }}>{data.factorName}</h2>
-      <p style={{ color: "var(--muted)" }}>
-        <b>{data.dimension}</b>
-        {data.formula ? (
-          <>
-            {" "}· <code>{data.formula}</code>
-          </>
-        ) : null}
-      </p>
+    <div className="page-stack">
+      <div className="page-head">
+        <div>
+          <h1 className="page-title">{data.factorName}</h1>
+          <p className="page-subtitle">
+            <b>{data.dimension}</b>
+            {data.formula ? (
+              <>
+                {" "}· <code>{data.formula}</code>
+              </>
+            ) : null}
+          </p>
+        </div>
+        <div className="page-head-actions">{backLink}</div>
+      </div>
 
       <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
         <Col xs={12} sm={8} lg={4}>
           <Card>
             <Statistic
-              title="IC mean"
+              title="IC 均值"
               value={icMean === null ? "—" : icMean}
               precision={icMean === null ? undefined : 4}
               valueStyle={icColor ? { color: icColor } : undefined}
@@ -149,10 +153,10 @@ export default function FactorDetailPage({ factorName }: { factorName: string })
         <Col xs={12} sm={8} lg={4}>
           <Card>
             <Statistic
-              title="IC std"
+              title="IC 标准差"
               value={icStats.std === null ? "—" : icStats.std}
               precision={icStats.std === null ? undefined : 4}
-              valueStyle={{ color: "#8c8c8c" }}
+              valueStyle={{ color: "var(--muted)" }}
             />
           </Card>
         </Col>
@@ -164,7 +168,7 @@ export default function FactorDetailPage({ factorName }: { factorName: string })
         <Col xs={12} sm={12} lg={6}>
           <Card>
             <Statistic
-              title="Long-Short cumRet"
+              title="多空累计收益"
               value={data.longShortCumRet}
               precision={4}
               valueStyle={{ color: lsColor }}
@@ -174,28 +178,28 @@ export default function FactorDetailPage({ factorName }: { factorName: string })
         <Col xs={24} sm={12} lg={6}>
           <Card>
             <Statistic
-              title="Coverage avg"
-              value={data.coverage.avgPct}
-              precision={3}
+              title="平均覆盖率"
+              value={data.coverage.avgPct <= 1 ? data.coverage.avgPct * 100 : data.coverage.avgPct}
+              precision={2}
               suffix="%"
             />
           </Card>
         </Col>
       </Row>
 
-      <Card title="Daily IC time series" style={{ marginBottom: 16 }}>
+      <Card title="每日 IC 时序" style={{ marginBottom: 16 }}>
         <FactorIcSeriesChart series={data.icSeries} />
       </Card>
-      <Card title="Decile returns" style={{ marginBottom: 16 }}>
+      <Card title="十分位分层收益" style={{ marginBottom: 16 }}>
         <FactorDecileChart deciles={data.deciles} longShortCumRet={data.longShortCumRet} />
       </Card>
-      <Card title="Coverage (avg % populated)" style={{ marginBottom: 16 }}>
+      <Card title="样本覆盖率 (%)" style={{ marginBottom: 16 }}>
         <FactorCoverageChart
           coverage={{ [data.factorName]: data.coverage }}
           factorOrder={[data.factorName]}
         />
       </Card>
-      <Card title="Raw values distribution">
+      <Card title="原始值分布">
         <RawValuesDistribution factorName={data.factorName} />
       </Card>
     </div>

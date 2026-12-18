@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import {
   Alert,
   App,
@@ -17,16 +18,27 @@ import {
   Row,
   Select,
   Space,
+  Spin,
   Switch,
   Table,
   Tabs,
   Tag,
-  Typography,
 } from "antd";
 import type { TableProps } from "antd";
 import type { ScreenFilter, ScreenRow, SortSpec } from "@/lib/data-service";
 import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
-import { MeiHuaPage } from "./MeiHuaPage";
+
+const MeiHuaPage = dynamic(
+  () => import("./MeiHuaPage").then((m) => m.MeiHuaPage),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="panel-loading">
+        <Spin />
+      </div>
+    ),
+  }
+);
 
 /**
  * Sentinel for the "不限" option of the radio groups. antd treats `undefined`
@@ -712,10 +724,18 @@ export function TechnicalScreener() {
   ];
 
   return (
-    <Space direction="vertical" style={{ width: "100%" }} size="middle">
-      <Typography.Title level={3} style={{ margin: 0 }}>
-        技术选股器
-      </Typography.Title>
+    <div className="page-stack">
+      <div className="page-head">
+        <div>
+          <h1 className="page-title">技术选股器</h1>
+          <p className="page-subtitle">按市场、行业、估值与技术指标组合筛选全市场标的</p>
+        </div>
+        {results ? (
+          <div className="page-head-actions">
+            <span className="date-chip">共 {results.total.toLocaleString("zh-CN")} 只标的</span>
+          </div>
+        ) : null}
+      </div>
 
       <Row gutter={16}>
         <Col xs={24} md={8}>
@@ -847,6 +867,7 @@ export function TechnicalScreener() {
         onCancel={() => setSaveOpen(false)}
         okText="保存"
         cancelText="取消"
+        okButtonProps={{ disabled: !presetName.trim() }}
       >
         <Input
           placeholder="预设名称，如「低 PE 蓝筹」"
@@ -855,10 +876,10 @@ export function TechnicalScreener() {
           onPressEnter={onSavePreset}
           maxLength={30}
         />
-        <div style={{ marginTop: 8, color: "#999", fontSize: 12 }}>
+        <div style={{ marginTop: 8, color: "var(--muted)", fontSize: 12 }}>
           已保存 {presets.length} / {MAX_PRESETS} 条；同名预设会被覆盖。
         </div>
       </Modal>
-    </Space>
+    </div>
   );
 }

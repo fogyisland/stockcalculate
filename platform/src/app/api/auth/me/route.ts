@@ -32,7 +32,16 @@ export const PATCH = withApiErrorMapping(async (req: NextRequest) => {
   }
 
   const data: { displayName?: string | null; email?: string | null } = {};
-  if ("displayName" in body) data.displayName = body.displayName;
+  if ("displayName" in body) {
+    if (body.displayName !== null && body.displayName !== undefined) {
+      if (typeof body.displayName !== "string" || body.displayName.length > 64) {
+        return NextResponse.json({ error: "invalid displayName" }, { status: 400 });
+      }
+      data.displayName = body.displayName.trim() || null;
+    } else {
+      data.displayName = null;
+    }
+  }
   if ("email" in body) {
     const emailVal = body.email;
     if (emailVal !== null && emailVal !== undefined && !EMAIL_RE.test(emailVal)) {

@@ -50,13 +50,26 @@ export const POST = withApiErrorMapping(async (req: NextRequest) => {
   if (typeof body.username !== "string" || !USERNAME_RE.test(body.username)) {
     return NextResponse.json({ error: "username must match /^[a-zA-Z0-9_]{3,32}$/" }, { status: 400 });
   }
-  if (typeof body.password !== "string" || body.password.length < 6) {
-    return NextResponse.json({ error: "password length >= 6" }, { status: 400 });
+  if (typeof body.password !== "string" || body.password.length < 6 || body.password.length > 128) {
+    return NextResponse.json({ error: "password length must be 6-128" }, { status: 400 });
   }
   if (!Array.isArray(body.roles) || body.roles.length === 0) {
     return NextResponse.json({ error: "roles must be non-empty array" }, { status: 400 });
   }
 
+  if (body.displayName !== undefined && body.displayName !== null) {
+    if (typeof body.displayName !== "string" || body.displayName.length > 64) {
+      return NextResponse.json({ error: "invalid displayName" }, { status: 400 });
+    }
+  }
+  let cleanEmail: string | null = null;
+  if (body.email !== undefined && body.email !== null && body.email !== "") {
+    if (typeof body.email !== "string" || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(body.email)) {
+      return NextResponse.json({ error: "invalid email" }, { status: 400 });
+    }
+    cleanEmail = body.email;
+  }
+  const cleanDisplayName = typeof body.displayName === "string" ? body.displayName.trim() || null : null;
   const existing = await prisma.user.findUnique({ where: { username: body.username } });
   if (existing) {
     return NextResponse.json({ error: "username already exists" }, { status: 400 });
@@ -75,8 +88,8 @@ export const POST = withApiErrorMapping(async (req: NextRequest) => {
     data: {
       username: body.username,
       passwordHash,
-      displayName: body.displayName ?? null,
-      email: body.email ?? null,
+      displayName: cleanDisplayName,
+      email: cleanEmail,
       roles: {
         create: validRoles.map(r => ({ roleId: r.id }))
       }

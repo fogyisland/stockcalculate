@@ -5,7 +5,7 @@ import { REALTIME_SNAPSHOT_PATH } from "@/realtime-server/paths";
 
 export const runtime = "nodejs";
 
-const PORT = process.env.PORT ?? "9001";
+const PORT = process.env.PORT ?? "3855";
 const BRIDGE_URL = (
   process.env.REALTIME_BRIDGE_URL ?? `http://127.0.0.1:${PORT}`
 ).replace(/\/+$/, "");

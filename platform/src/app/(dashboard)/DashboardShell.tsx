@@ -21,6 +21,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { MenuProps } from "antd";
 import { BrandMark } from "@/components/BrandMark";
+import { CommandPalette } from "@/components/CommandPalette";
 import { UserMenu } from "@/components/UserMenu";
 
 interface MenuItemDef {
@@ -215,12 +216,37 @@ function resolveOpenKeys(pathname: string): string[] {
   );
 }
 
-function resolvePageTitle(pathname: string): string {
-  if (/^\/data\/[^/]+$/.test(pathname)) return "K 线详情";
+interface HeaderBreadcrumb {
+  parent?: { href: string; label: string };
+  title: string;
+}
+
+function resolveHeaderBreadcrumb(pathname: string): HeaderBreadcrumb {
+  if (/^\/data\/[^/]+$/.test(pathname)) {
+    return { parent: { href: "/data", label: "数据浏览" }, title: "K 线详情" };
+  }
+  if (/^\/backtest\/[^/]+$/.test(pathname)) {
+    return { parent: { href: "/backtest", label: "回测" }, title: "回测详情" };
+  }
+  if (/^\/predictions\/[^/]+$/.test(pathname)) {
+    return { parent: { href: "/predictions", label: "预测" }, title: "个股预测详情" };
+  }
+  if (pathname === "/admin/predictions/operations") {
+    return { parent: { href: "/admin/predictions", label: "预测管理" }, title: "触发操作" };
+  }
+  if (pathname === "/admin/factors/correlation") {
+    return { parent: { href: "/admin/factors", label: "因子分析" }, title: "相关性矩阵" };
+  }
+  if (pathname === "/admin/factors/runs") {
+    return { parent: { href: "/admin/factors", label: "因子分析" }, title: "运行历史" };
+  }
+  if (/^\/admin\/factors\/[^/]+$/.test(pathname)) {
+    return { parent: { href: "/admin/factors", label: "因子分析" }, title: "因子详情" };
+  }
   const matched = PAGE_TITLES.filter((entry) => matchesPath(pathname, entry.prefix)).sort(
     (left, right) => right.prefix.length - left.prefix.length
   );
-  return matched[0]?.title ?? "A 股数据平台";
+  return { title: matched[0]?.title ?? "A 股数据平台" };
 }
 
 function buildMenuItems(
@@ -259,6 +285,8 @@ interface Props {
   children: React.ReactNode;
 }
 
+const SIDER_COLLAPSE_KEY = "stock_sider_collapsed";
+
 export function DashboardShell({ username, displayName, permissions, children }: Props) {
   const pathname = usePathname();
   const [collapsed, setCollapsed] = useState(false);
@@ -271,6 +299,14 @@ export function DashboardShell({ username, displayName, permissions, children }:
     if (window.matchMedia("(max-width: 991px)").matches) {
       setIsMobile(true);
       setCollapsed(true);
+      return;
+    }
+    try {
+      if (window.localStorage.getItem(SIDER_COLLAPSE_KEY) === "1") {
+        setCollapsed(true);
+      }
+    } catch {
+      // ignore storage errors
     }
   }, []);
 
@@ -296,7 +332,21 @@ export function DashboardShell({ username, displayName, permissions, children }:
 
   const menuItems = useMemo(() => buildMenuItems(MENU_GROUPS, permissions), [permissions]);
   const selectedKeys = useMemo(() => [resolveSelectedKey(pathname)], [pathname]);
-  const pageTitle = resolvePageTitle(pathname);
+  const breadcrumb = resolveHeaderBreadcrumb(pathname);
+
+  const toggleSider = () => {
+    setCollapsed((value) => {
+      const next = !value;
+      if (!isMobile) {
+        try {
+          window.localStorage.setItem(SIDER_COLLAPSE_KEY, next ? "1" : "0");
+        } catch {
+          // ignore storage errors
+        }
+      }
+      return next;
+    });
+  };
 
   return (
     <Layout
@@ -324,7 +374,15 @@ export function DashboardShell({ username, displayName, permissions, children }:
         breakpoint="lg"
         onBreakpoint={(broken) => {
           setIsMobile(broken);
-          setCollapsed(broken);
+          if (broken) {
+            setCollapsed(true);
+            return;
+          }
+          try {
+            setCollapsed(window.localStorage.getItem(SIDER_COLLAPSE_KEY) === "1");
+          } catch {
+            setCollapsed(false);
+          }
         }}
       >
         <Link
@@ -364,12 +422,27 @@ export function DashboardShell({ username, displayName, permissions, children }:
                 aria-expanded={!collapsed}
                 aria-controls="app-nav-sider"
                 icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-                onClick={() => setCollapsed((value) => !value)}
+                onClick={toggleSider}
               />
             </Tooltip>
-            <span className="app-header-title">{pageTitle}</span>
+            <div className="app-header-crumbs">
+              {breadcrumb.parent ? (
+                <>
+                  <Link href={breadcrumb.parent.href} className="app-crumb-parent">
+                    {breadcrumb.parent.label}
+                  </Link>
+                  <span className="app-crumb-sep" aria-hidden="true">
+                    /
+                  </span>
+                </>
+              ) : null}
+              <span className="app-header-title">{breadcrumb.title}</span>
+            </div>
           </div>
-          <UserMenu username={username} displayName={displayName} />
+          <div className="app-header-right">
+            <CommandPalette permissions={permissions} />
+            <UserMenu username={username} displayName={displayName} />
+          </div>
         </Layout.Header>
         <Layout.Content id="app-main" className="app-content" tabIndex={-1}>
           <div className="app-content-inner">{children}</div>

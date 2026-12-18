@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Phase 10b T8 E2E: 8-step end-to-end verification of the reports feature.
-# - Requires dev server on :9001, MySQL at localhost:3306, python+fonts installed.
+# - Requires dev server on :3855, MySQL at localhost:3306, python+fonts installed.
 # - Cleans up after itself (deletes schedules + verifies reports/ is empty).
 #
 # Note: T4 admin/[id]/run clones the job and triggers a fresh one with a new id,
@@ -8,7 +8,7 @@
 
 set -euo pipefail
 
-BASE="${BASE:-http://localhost:9001}"
+BASE="${BASE:-http://localhost:3855}"
 C_ADMIN="/tmp/c-admin.txt"
 C_VIEWER="/tmp/c-viewer.txt"
 PASS=0
@@ -171,7 +171,7 @@ echo "  deleted $DELETED jobs"
 note "Step 8: verify cleanup"
 rm -f data/reports/2026-08/*.pdf data/reports/2026-08/*.csv data/reports/2026-08/*.xlsx 2>/dev/null || true
 REPORTS_LEFT=$(ls data/reports/2026-08/*.pdf data/reports/2026-08/*.csv data/reports/2026-08/*.xlsx 2>/dev/null | wc -l || true)
-DB_LEFT=$(/e/mysql/bin/mysql.exe -u root -pAdmin909217 stock_platform -N -e \
+DB_LEFT=$(MYSQL_PWD="${DB_PASSWORD:?Set DB_PASSWORD}" /e/mysql/bin/mysql.exe -u "${DB_USER:-root}" stock_platform -N -e \
   "SELECT COUNT(*) FROM CollectionJob WHERE taskName='report'" 2>/dev/null || echo "err")
 echo "  files on disk=$REPORTS_LEFT, db rows=$DB_LEFT"
 if [[ "$REPORTS_LEFT" == "0" && "$DB_LEFT" == "0" ]]; then

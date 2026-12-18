@@ -9,7 +9,7 @@ import { apiHandler } from "@/lib/api-error";
 export const runtime = "nodejs";
 
 export const GET = apiHandler<{ id: string }>(async (req, { params }) => {
-  await requirePermission("report:export");
+  const user = await requirePermission("report:export");
   const { id: idStr } = await params;
   const id = parseInt(idStr, 10);
   if (!Number.isFinite(id)) {
@@ -19,6 +19,16 @@ export const GET = apiHandler<{ id: string }>(async (req, { params }) => {
   const job = await prisma.collectionJob.findUnique({ where: { id } });
   if (!job || job.taskName !== "report" || job.status !== "done" || !job.artifactPath) {
     return NextResponse.json({ error: "not found" }, { status: 404 });
+  }
+
+  const jobParams = (job.params ?? {}) as { type?: string; ownerUserId?: unknown };
+  if (
+    !user.permissions.includes("report:config") &&
+    jobParams.type === "watchlist_snapshot" &&
+    typeof jobParams.ownerUserId === "number" &&
+    jobParams.ownerUserId !== user.id
+  ) {
+    return NextResponse.json({ error: "forbidden" }, { status: 403 });
   }
 
   const ext = path.extname(job.artifactPath).slice(1).toLowerCase();

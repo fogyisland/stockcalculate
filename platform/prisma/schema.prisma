@@ -133,6 +133,7 @@ model Prediction {
   createdAt      DateTime
 
   @@id([tradeDate, code])
+  @@index([code, tradeDate])
 }
 
 model ModelArtifact {
@@ -205,6 +206,8 @@ model RegulatoryEvent {
   description String?
   source     String?
   createdAt  DateTime
+
+  @@index([code, eventDate])
 }
 
 model Announcement {
@@ -217,6 +220,8 @@ model Announcement {
   sentimentImpact String?
   timeImputed     Boolean  @default(false)
   createdAt       DateTime
+
+  @@index([code, annTime])
 }
 
 model MarketSentimentDaily {
@@ -242,6 +247,7 @@ model DailyFactor {
 
   @@id([tradeDate, code, factorName])
   @@index([tradeDate])
+  @@index([code, tradeDate])
 }
 
 // ===== Phase 7 — factor analysis product page =====
@@ -253,7 +259,7 @@ model FactorAnalysisRun {
   endDate     String
   lookback    Int
   status      String
-  resultsJson String?  @db.Text
+  resultsJson String?  @db.LongText
   error       String?  @db.Text
   userId      Int?
   createdAt   DateTime @default(now())

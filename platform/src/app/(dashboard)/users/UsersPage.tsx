@@ -43,6 +43,7 @@ export function UsersPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [filter, setFilter] = useState<StatusFilter>("all");
+  const [search, setSearch] = useState("");
   const [modalOpen, setModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<"create" | "edit">("create");
   const [modalInitial, setModalInitial] = useState<UserRow | undefined>();
@@ -87,7 +88,11 @@ export function UsersPage() {
   }, []);
 
   useEffect(() => {
+    const seqRef = loadSeqRef;
     void loadUsers();
+    return () => {
+      seqRef.current += 1;
+    };
   }, [loadUsers]);
 
   async function toggleActive(row: UserRow, nextActive: boolean) {
@@ -167,9 +172,21 @@ export function UsersPage() {
     }
   }
 
-  const filtered = users.filter((u) =>
-    filter === "all" ? true : filter === "active" ? u.isActive : !u.isActive
-  );
+  const ROLE_LABELS: Record<string, string> = {
+    admin: "管理员",
+    researcher: "研究员",
+    viewer: "观察员",
+  };
+  const filtered = users.filter((u) => {
+    if (filter === "active" && !u.isActive) return false;
+    if (filter === "disabled" && u.isActive) return false;
+    const kw = search.trim().toLowerCase();
+    if (kw) {
+      const hay = `${u.username} ${u.displayName ?? ""} ${u.email ?? ""}`.toLowerCase();
+      if (!hay.includes(kw)) return false;
+    }
+    return true;
+  });
 
   const columns: ColumnsType<UserRow> = [
     { title: "用户名", dataIndex: "username", key: "username" },
@@ -190,7 +207,7 @@ export function UsersPage() {
       render: (rs: string[]) => (
         <Space size={4} wrap>
           {rs.map((r) => (
-            <Tag key={r} color="blue">{r}</Tag>
+            <Tag key={r} color="blue">{ROLE_LABELS[r] ?? r}</Tag>
           ))}
         </Space>
       )
@@ -255,6 +272,14 @@ export function UsersPage() {
       title="用户管理"
       extra={
         <Space wrap>
+          <Input.Search
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="搜索用户名 / 名称 / 邮箱"
+            allowClear
+            style={{ width: 210 }}
+            aria-label="搜索用户"
+          />
           <Select
             value={filter}
             onChange={setFilter}

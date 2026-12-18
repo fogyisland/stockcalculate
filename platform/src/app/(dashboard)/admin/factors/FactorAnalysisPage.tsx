@@ -103,9 +103,14 @@ export default function FactorAnalysisPage() {
   const isLoading = catalog === null || icir === null;
 
   return (
-    <div style={{ padding: 24 }}>
-      <h2 style={{ marginTop: 0 }}>因子分析</h2>
-      <div style={{ marginBottom: 16 }}>
+    <div className="page-stack">
+      <div className="page-head">
+        <div>
+          <h1 className="page-title">因子分析</h1>
+          <p className="page-subtitle">因子目录、IC/IR 排名与触发分析计算</p>
+        </div>
+      </div>
+      <div>
         <FactorAnalysisTriggerForm onTriggered={() => void load()} />
       </div>
       {error ? (
@@ -127,7 +132,7 @@ export default function FactorAnalysisPage() {
           items={[
             {
               key: "catalog",
-              label: "Catalog",
+              label: "因子目录",
               children: isLoading ? (
                 <Skeleton active paragraph={{ rows: 4 }} />
               ) : (
@@ -136,7 +141,7 @@ export default function FactorAnalysisPage() {
             },
             {
               key: "icir",
-              label: "IC/IR Ranking",
+              label: "IC/IR 排名",
               children: isLoading ? (
                 <Skeleton active paragraph={{ rows: 4 }} />
               ) : (

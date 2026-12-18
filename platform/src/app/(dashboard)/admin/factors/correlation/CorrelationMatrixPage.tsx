@@ -122,9 +122,14 @@ export default function CorrelationMatrixPage() {
     selected && matrix ? matrix[selected.x]?.[selected.y] : null;
 
   return (
-    <div style={{ padding: 24 }}>
-      <h2 style={{ marginTop: 0 }}>因子相关性矩阵</h2>
-      <div style={{ marginBottom: 16 }}>
+    <div className="page-stack">
+      <div className="page-head">
+        <div>
+          <h1 className="page-title">因子相关性矩阵</h1>
+          <p className="page-subtitle">检验因子间 Spearman 相关性，点击热力图单元格可下钻查看单因子详情</p>
+        </div>
+      </div>
+      <div>
         <FactorAnalysisTriggerForm onTriggered={() => void load()} />
       </div>
       {loading && matrix === null ? (

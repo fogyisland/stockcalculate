@@ -1,19 +1,26 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { App, Form, DatePicker, Select, Button } from "antd";
+import { Alert, App, Form, DatePicker, Select, Button } from "antd";
 import dayjs, { type Dayjs } from "dayjs";
 import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 
 const STRATEGIES = [
-  { label: "Top 5 Strong", value: "topN_5_strong" },
-  { label: "Top 20 Strong", value: "topN_20_strong" },
-  { label: "Top 50 Strong", value: "topN_50_strong" },
-  { label: "Threshold Strong", value: "threshold_strong" },
-  { label: "Long/Short Top10", value: "long_short_top10" },
+  { label: "强势 Top 5", value: "topN_5_strong" },
+  { label: "强势 Top 20", value: "topN_20_strong" },
+  { label: "强势 Top 50", value: "topN_50_strong" },
+  { label: "阈值强势精选", value: "threshold_strong" },
+  { label: "多空对冲 Top 10", value: "long_short_top10" },
 ];
 
-const MODEL_VERSIONS = [
+const JOB_STATUS_LABELS: Record<string, string> = {
+  pending: "排队中",
+  running: "运行中",
+  done: "已完成",
+  failed: "失败",
+};
+
+const DEFAULT_MODEL_VERSIONS = [
   { label: "Active (推荐)", value: "active" },
 ];
 
@@ -35,6 +42,74 @@ export default function BacktestTriggerForm({
   );
   const [strategy, setStrategy] = useState<string>("topN_20_strong");
   const [modelVersion, setModelVersion] = useState<string>("active");
+  const [modelOptions, setModelOptions] = useState(DEFAULT_MODEL_VERSIONS);
+  const [activeJob, setActiveJob] = useState<{
+    id: number;
+    status: string;
+    errorMessage?: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const res = await fetch("/api/backtest/models", { signal: controller.signal });
+        if (!res.ok) {
+          message.warning("模型版本列表加载失败，已使用默认 Active 模型");
+          return;
+        }
+        const data = (await res.json()) as {
+          models?: Array<{ version: string; trainDate: string; isActive: number }>;
+        };
+        if (controller.signal.aborted || !Array.isArray(data.models)) return;
+        const opts = [
+          ...DEFAULT_MODEL_VERSIONS,
+          ...data.models.map((m) => ({
+            label: m.isActive ? `${m.version} (推荐 · ${m.trainDate})` : `${m.version} (${m.trainDate})`,
+            value: m.version,
+          })),
+        ];
+        setModelOptions(opts);
+      } catch {
+        // ignore abort / transient error
+      }
+    })();
+    return () => {
+      controller.abort();
+    };
+  }, [message]);
+
+  const activeJobId = activeJob?.id;
+  const activeJobStatus = activeJob?.status;
+
+  useEffect(() => {
+    if (!activeJobId) return;
+    if (activeJobStatus === "done" || activeJobStatus === "failed") return;
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/backtest/jobs/${activeJobId}`);
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          job?: { id: number; status: string; errorMessage?: string | null };
+        };
+        if (cancelled || !data.job) return;
+        setActiveJob(data.job);
+        if (data.job.status === "done") {
+          message.success(`回测任务 #${data.job.id} 已完成`);
+          router.refresh();
+        } else if (data.job.status === "failed") {
+          message.error(`回测任务 #${data.job.id} 失败：${data.job.errorMessage ?? "未知错误"}`);
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [activeJobId, activeJobStatus, message, router]);
 
   async function onSubmit() {
     if (busy) return;
@@ -57,7 +132,7 @@ export default function BacktestTriggerForm({
       const body = (await r.json().catch(() => ({}))) as {
         error?: string;
         message?: string;
-        job?: { id?: number };
+        job?: { id?: number; status?: string };
       };
       if (r.status !== 201 || !body.job?.id) {
         const raw = body.error ?? body.message;
@@ -67,7 +142,7 @@ export default function BacktestTriggerForm({
         return;
       }
       message.success(`回测任务已提交 #${body.job.id}`);
-      router.push(`/jobs?jobId=${encodeURIComponent(String(body.job.id))}`);
+      setActiveJob({ id: body.job.id, status: body.job.status ?? "pending" });
     } catch (e) {
       console.error("submit backtest failed:", e);
       message.error(`提交失败：${e instanceof Error ? e.message : "网络错误"}`);
@@ -112,7 +187,7 @@ export default function BacktestTriggerForm({
           value={modelVersion}
           onChange={setModelVersion}
           disabled={busy}
-          options={MODEL_VERSIONS}
+          options={modelOptions}
           aria-label="模型版本"
         />
       </Form.Item>
@@ -121,6 +196,20 @@ export default function BacktestTriggerForm({
           提交回测
         </Button>
       </Form.Item>
+      {activeJob && (
+        <Alert
+          type={
+            activeJob.status === "done"
+              ? "success"
+              : activeJob.status === "failed"
+                ? "error"
+                : "info"
+          }
+          showIcon
+          message={`回测任务 #${activeJob.id} 状态：${JOB_STATUS_LABELS[activeJob.status] ?? activeJob.status}`}
+          description={activeJob.errorMessage ?? undefined}
+        />
+      )}
     </Form>
   );
 }

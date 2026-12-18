@@ -1,8 +1,6 @@
 "use client";
-import dynamic from "next/dynamic";
 import { useMemo } from "react";
-
-const ReactECharts = dynamic(() => import("echarts-for-react"), { ssr: false });
+import { ResponsiveChart } from "@/components/ResponsiveChart";
 
 export default function FactorCorrelationHeatmap({
   matrix,
@@ -28,11 +26,11 @@ export default function FactorCorrelationHeatmap({
           return `${factorOrder[i]} × ${factorOrder[j]}: ${v === null ? "—" : v.toFixed(3)}`;
         },
       },
-      grid: { left: 120, right: 20, top: 20, bottom: 120 },
+      grid: { left: 130, right: 16, top: 16, bottom: 120, containLabel: false },
       xAxis: { type: "category", data: factorOrder, axisLabel: { rotate: 90, fontSize: 10 } },
       yAxis: { type: "category", data: factorOrder, axisLabel: { fontSize: 10 } },
       visualMap: { min: -1, max: 1, calculable: true, orient: "horizontal", left: "center", bottom: 0,
-        inRange: { color: ["#389e0d", "#ffffff", "#cf1322"] } },
+        inRange: { color: ["#16805b", "#ffffff", "#c7382c"] } },
       series: [{
         type: "heatmap", data,
         label: { show: false },
@@ -42,7 +40,7 @@ export default function FactorCorrelationHeatmap({
   }, [matrix, factorOrder]);
 
   return (
-    <ReactECharts
+    <ResponsiveChart
       option={option}
       style={{ height: "640px", width: "100%" }}
       onEvents={{

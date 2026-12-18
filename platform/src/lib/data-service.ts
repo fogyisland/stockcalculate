@@ -163,8 +163,6 @@ interface DataServiceInternal {
   registeredDaily: Set<string>;
   /** Codes for which an `adjust_factors_<code>` view has already been created on `conn`. */
   registeredAdjust: Set<string>;
-  /** Keys ("<period>_<code>") for which a `minute_<period>m_<code>` view has been created. */
-  registeredMinute: Set<string>;
   /** In-flight connection creations, so parallel API calls reuse real work. */
   connecting: Map<string, Promise<DuckDBConnection>>;
   /** Fixed-size pool for independent read-only requests. */
@@ -190,9 +188,27 @@ export class DataService {
     return DataService.instance;
   }
 
+  private initPromise: Promise<void> | null = null;
+
   async init(): Promise<void> {
     if (this.state) return;
 
+    const cached = (globalThis as GlobalWithDataService).__dataServiceState;
+    if (cached) {
+      this.state = cached;
+      return;
+    }
+
+    if (!this.initPromise) {
+      this.initPromise = this.doInit().finally(() => {
+        this.initPromise = null;
+      });
+    }
+    return this.initPromise;
+  }
+
+  private async doInit(): Promise<void> {
+    if (this.state) return;
     const cached = (globalThis as GlobalWithDataService).__dataServiceState;
     if (cached) {
       this.state = cached;
@@ -239,7 +255,6 @@ export class DataService {
       dailyFiles,
       registeredDaily: new Set<string>(),
       registeredAdjust: new Set<string>(),
-      registeredMinute: new Set<string>(),
       connecting: new Map<string, Promise<DuckDBConnection>>(),
       readConnections: new Map<string, DuckDBConnection>(),
       busyReadSlots: new Set<string>(),
@@ -416,7 +431,6 @@ export class DataService {
   async getDaily(code: string, opts: GetDailyOpts = {}): Promise<DailyBar[]> {
     await this.init();
     if (!this.state) throw new Error("DataService not initialized");
-    const { conn } = this.state;
 
     if (!this.hasDaily(code)) return [];
 
@@ -446,23 +460,27 @@ export class DataService {
         // BaoStock's adjust_factor parquet only contains rows for event days.
         // Use a correlated subquery to carry the most recent event's factor
         // forward to non-event days. NULL `cur` (no event yet) defaults to 1.0.
-        const reader = await conn.runAndReadAll(
-          `SELECT
-             d.date, d.open, d.high, d.low, d.close, d.volume, d.amount,
-             COALESCE(
-               (SELECT factor FROM adjust_factors_${code} af
-                WHERE CAST(af.date AS DATE) <= CAST(d.date AS DATE)
-                ORDER BY af.date DESC LIMIT 1),
-               1.0
-             ) AS cur
-           FROM daily_${code} d
-           ${where}
-           ORDER BY d.date`,
-          params
-        );
-        return (reader.getRowObjects() as Record<string, unknown>[]).map(r => {
+        const rows = await this.withReadConnection(async (conn) => {
+          const reader = await conn.runAndReadAll(
+            `SELECT
+               d.date, d.open, d.high, d.low, d.close, d.volume, d.amount,
+               COALESCE(
+                 (SELECT factor FROM adjust_factors_${code} af
+                  WHERE CAST(af.date AS DATE) <= CAST(d.date AS DATE)
+                  ORDER BY af.date DESC LIMIT 1),
+                 1.0
+               ) AS cur
+             FROM daily_${code} d
+             ${where}
+             ORDER BY d.date`,
+            params
+          );
+          return reader.getRowObjects() as Record<string, unknown>[];
+        });
+        return rows.map(r => {
           const cur = Number(r.cur);
-          const ratio = opts.adjust === "qfq" ? latestFactor / cur : cur;
+          const safeCur = Number.isFinite(cur) && cur > 0 ? cur : 1.0;
+          const ratio = opts.adjust === "qfq" ? latestFactor / safeCur : safeCur;
           return {
             date: this.normalizeDate(r.date),
             open: Number(r.open) * ratio,
@@ -476,14 +494,17 @@ export class DataService {
       }
     }
 
-    const reader = await conn.runAndReadAll(
-      `SELECT date, open, high, low, close, volume, amount
-       FROM daily_${code} ${where}
-       ORDER BY date`,
-      params
-    );
+    const rows = await this.withReadConnection(async (conn) => {
+      const reader = await conn.runAndReadAll(
+        `SELECT date, open, high, low, close, volume, amount
+         FROM daily_${code} ${where}
+         ORDER BY date`,
+        params
+      );
+      return reader.getRowObjects() as Record<string, unknown>[];
+    });
 
-    return (reader.getRowObjects() as Record<string, unknown>[]).map(r => ({
+    return rows.map(r => ({
       // date arrives as DuckDBTimestampNanosecondsValue, not a string.
       date: this.normalizeDate(r.date),
       open: Number(r.open),
@@ -513,7 +534,6 @@ export class DataService {
     await this.init();
     if (!this.state) throw new Error("DataService not initialized");
     if (!CODE_RE.test(code)) throw new Error(`invalid code: ${code}`);
-    const { conn } = this.state;
 
     const folder = period === "5" ? "minute_5m" : "minute_10m";
     const file = path.join(DATA_DIR, folder, `${code}_${period}m.parquet`);
@@ -526,35 +546,29 @@ export class DataService {
     }
     if (!exists) return [];
 
-    const viewName = `minute_${period}m_${code}`;
-    const cacheKey = `${period}_${code}`;
-    if (!this.state.registeredMinute.has(cacheKey)) {
-      await conn.run(
-        `CREATE OR REPLACE VIEW ${viewName} AS
-         SELECT * FROM read_parquet('${file.replace(/\\/g, "/")}')`
-      );
-      this.state.registeredMinute.add(cacheKey);
-    }
-
+    const escaped = file.replace(/\\/g, "/").replace(/'/g, "''");
     const conditions: string[] = [];
     const params: SqlParam[] = [];
     if (date) {
       // The `day` column is a string like "2026-06-11 11:25:00", so we compare
-      // by substring on the date prefix. This avoids depending on implicit
-      // string-to-timestamp casting across DuckDB versions.
-      conditions.push(`day LIKE $${params.length + 1}`);
-      params.push(`${date}%`);
+      // by prefix. Escape LIKE wildcards just in case.
+      const escapedDate = date.replace(/[\\%_]/g, "\\$&");
+      conditions.push(`day LIKE $${params.length + 1} ESCAPE '\\'`);
+      params.push(`${escapedDate}%`);
     }
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
 
-    const reader = await conn.runAndReadAll(
-      `SELECT day, open, high, low, close, volume, amount
-       FROM ${viewName} ${where}
-       ORDER BY day`,
-      params
-    );
+    const rows = await this.withReadConnection(async (conn) => {
+      const reader = await conn.runAndReadAll(
+        `SELECT day, open, high, low, close, volume, amount
+         FROM read_parquet('${escaped}') ${where}
+         ORDER BY day`,
+        params
+      );
+      return reader.getRowObjects() as Record<string, unknown>[];
+    });
 
-    return (reader.getRowObjects() as Record<string, unknown>[]).map(r => ({
+    return rows.map(r => ({
       datetime: String(r.day),
       open: Number(r.open),
       high: Number(r.high),
@@ -809,7 +823,6 @@ export class DataService {
    */
   async getTopByAmount(n: number): Promise<string[]> {
     await this.ensureReady();
-    const { conn } = this.state!;
     // Validate n: must be a positive finite number. The brief originally used
     // `Math.max(1, Math.floor(n))`, which silently coerces NaN/undefined/
     // negative/infinite values to 1 instead of failing loudly. Reject invalid
@@ -865,9 +878,12 @@ export class DataService {
       ORDER BY amount DESC
       LIMIT ${limit}
     `;
-    const reader = await conn.runAndReadAll(sql);
+    const rows = await this.withReadConnection(async (readConn) => {
+      const reader = await readConn.runAndReadAll(sql);
+      return reader.getRows();
+    });
     const codes: string[] = [];
-    for (const row of reader.getRows()) {
+    for (const row of rows) {
       codes.push(String(row[0]));
     }
     return codes;
@@ -1095,12 +1111,8 @@ export class DataService {
     }
   }
 
-  private async listStocksTotal(): Promise<number> {
-    await this.ensureReady();
-    const r = await this.state!.conn.run("SELECT COUNT(*)::DOUBLE FROM stock_list");
-    const rows = await r.getRows();
-    return Number(rows[0]?.[0] ?? 0);
-  }
+  private dailyViewInflight = new Map<string, Promise<void>>();
+  private adjustFactorsInflight = new Map<string, Promise<{ date: string; factor: number }[]>>();
 
   /** Creates the `daily_<code>` view on first use; subsequent calls are no-ops. */
   private async ensureDailyView(code: string): Promise<void> {
@@ -1110,12 +1122,21 @@ export class DataService {
     if (registeredDaily.has(code)) return;
     if (!CODE_RE.test(code)) throw new Error(`invalid code: ${code}`);
 
+    const inflight = this.dailyViewInflight.get(code);
+    if (inflight) return inflight;
+
     const file = path.join(DAILY_DIR, `${code}.parquet`).replace(/\\/g, "/");
-    await conn.run(
-      `CREATE OR REPLACE VIEW daily_${code} AS
-       SELECT * FROM read_parquet('${file}')`
-    );
-    registeredDaily.add(code);
+    const promise = (async () => {
+      await conn.run(
+        `CREATE OR REPLACE VIEW daily_${code} AS
+         SELECT * FROM read_parquet('${file}')`
+      );
+      registeredDaily.add(code);
+    })().finally(() => {
+      this.dailyViewInflight.delete(code);
+    });
+    this.dailyViewInflight.set(code, promise);
+    return promise;
   }
 
   /**
@@ -1126,6 +1147,19 @@ export class DataService {
   private async ensureAdjustFactors(code: string): Promise<{ date: string; factor: number }[]> {
     if (!this.state) throw new Error("DataService not initialized");
     if (!CODE_RE.test(code)) throw new Error(`invalid code: ${code}`);
+
+    const inflight = this.adjustFactorsInflight.get(code);
+    if (inflight) return inflight;
+
+    const promise = this.doEnsureAdjustFactors(code).finally(() => {
+      this.adjustFactorsInflight.delete(code);
+    });
+    this.adjustFactorsInflight.set(code, promise);
+    return promise;
+  }
+
+  private async doEnsureAdjustFactors(code: string): Promise<{ date: string; factor: number }[]> {
+    if (!this.state) throw new Error("DataService not initialized");
 
     const file = path.join(DATA_DIR, "adjust_factors", `${code}.parquet`);
     const fileForDuck = file.replace(/\\/g, "/");

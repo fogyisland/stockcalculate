@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { withApiErrorMapping } from "@/lib/api-error";
+import { requirePermission } from "@/lib/auth";
 import { dataService } from "@/lib/data-service";
 import { TtlCache } from "@/lib/ttl-cache";
 
@@ -15,6 +16,7 @@ const SEARCH_TTL_MS = 30_000;
 const searchCache = new TtlCache<SearchHit[]>(200);
 
 export const GET = withApiErrorMapping(async (req: NextRequest) => {
+  await requirePermission("data:read");
   const url = new URL(req.url);
   const q = (url.searchParams.get("q") ?? "").trim();
   if (q.length === 0) {

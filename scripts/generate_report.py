@@ -20,7 +20,10 @@ from pathlib import Path
 
 # REPO_ROOT is two parents up from this script (scripts/ -> REPO_ROOT)
 REPO_ROOT = Path(__file__).resolve().parent.parent
-FONT_PATH = REPO_ROOT / "scripts" / "fonts" / "NotoSansSC-Regular.ttf"
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+FONT_PATH = SCRIPTS_DIR / "fonts" / "NotoSansSC-Regular.ttf"
 
 # 报告目录 (按月分目录)
 def reports_dir() -> Path:
@@ -203,16 +206,22 @@ def _draw_stock_page(c, code, stock, daily, adjust) -> None:
         last30_reset = last30.reset_index()
         fig2, ax2 = plt.subplots(figsize=(8, 3))
         ax2.plot(range(len(last30_reset)), last30_reset["close"], label="不复权", color="gray")
-        # 应用 adjust 因子 (前复权 close = close * adj_factor / 最新 adj_factor)
-        if "adjFactor" in adjust.columns:
-            last30_reset["date"] = pd.to_datetime(last30_reset["index"]).dt.strftime("%Y%m%d")
-            adj_map = dict(zip(adjust["date"].astype(str), adjust["adjFactor"]))
-            latest_adj = adjust["adjFactor"].iloc[-1]
-            last30_reset["adjClose"] = last30_reset.apply(
-                lambda r: r["close"] * adj_map.get(str(r["date"]), latest_adj) / latest_adj,
-                axis=1,
-            )
-            ax2.plot(range(len(last30_reset)), last30_reset["adjClose"], label="前复权", color="red")
+        # 应用 adjust 因子 (前复权 close = close * factor / 最新 factor)
+        factor_col = "factor" if "factor" in adjust.columns else ("adjFactor" if "adjFactor" in adjust.columns else None)
+        if factor_col is not None and "date" in adjust.columns:
+            date_src = last30_reset["date"] if "date" in last30_reset.columns else last30_reset["index"]
+            last30_reset["date_iso"] = pd.to_datetime(date_src).dt.strftime("%Y-%m-%d")
+            adj_sorted = adjust.copy()
+            adj_sorted["date_iso"] = pd.to_datetime(adj_sorted["date"]).dt.strftime("%Y-%m-%d")
+            adj_sorted = adj_sorted.sort_values("date_iso")
+            adj_map = dict(zip(adj_sorted["date_iso"], adj_sorted[factor_col].astype(float)))
+            latest_adj = float(adj_sorted[factor_col].iloc[-1])
+            if latest_adj > 0:
+                last30_reset["adjClose"] = last30_reset.apply(
+                    lambda r: r["close"] * adj_map.get(str(r["date_iso"]), latest_adj) / latest_adj,
+                    axis=1,
+                )
+                ax2.plot(range(len(last30_reset)), last30_reset["adjClose"], label="前复权", color="red")
         ax2.set_title(f"{code} 前复权 vs 不复权 (近 30 日)")
         ax2.legend(loc="best", fontsize=8)
         ax2.grid(True, alpha=0.3)
@@ -242,17 +251,26 @@ def render_screener_result(job_id: int, params: dict) -> None:
     query = params.get("query", {})
     print(f"screener query: {json.dumps(query, ensure_ascii=False)}", flush=True)
 
-    # 简化: 仅支持 industry / code 前缀过滤 + 输出全量 daily 数据
-    # 更复杂筛选规则后续扩展
+    # 支持 industry / codePrefix / peMin / peMax / pbMin / pbMax / turnMin 过滤
     daily_dir = REPO_ROOT / "data" / "daily"
     stock_list = pq.read_table(REPO_ROOT / "data" / "stock_list.parquet").to_pandas()
+    stock_list["_code"] = stock_list["code"].astype(str).str.zfill(6)
+    meta_map = stock_list.set_index("_code").to_dict("index")
 
-    # 应用 industry 过滤
-    if "industry" in query and query["industry"]:
-        industry = query["industry"]
-        codes = set(stock_list[stock_list["industry"] == industry]["code"].astype(str).str.zfill(6))
-    else:
-        codes = set(stock_list["code"].astype(str).str.zfill(6))
+    # 应用 industry / codePrefix 过滤
+    filtered_df = stock_list
+    if query.get("industry"):
+        filtered_df = filtered_df[filtered_df["industry"] == query["industry"]]
+    if query.get("codePrefix"):
+        prefix = str(query["codePrefix"]).strip()
+        filtered_df = filtered_df[filtered_df["_code"].str.startswith(prefix)]
+    codes = set(filtered_df["_code"])
+
+    pe_min = query.get("peMin")
+    pe_max = query.get("peMax")
+    pb_min = query.get("pbMin")
+    pb_max = query.get("pbMax")
+    turn_min = query.get("turnMin")
 
     print(f"filtered to {len(codes)} stocks", flush=True)
 
@@ -268,11 +286,22 @@ def render_screener_result(job_id: int, params: dict) -> None:
         if df.empty:
             continue
         latest = df.iloc[-1]
-        meta = stock_list[stock_list["code"].astype(str).str.zfill(6) == code]
-        name = meta["name"].iloc[0] if (not meta.empty and "name" in meta.columns) else ""
-        if not name and not meta.empty and "full_name" in meta.columns:
-            name = meta["full_name"].iloc[0]
-        industry = meta["industry"].iloc[0] if (not meta.empty and "industry" in meta.columns) else ""
+        pe = float(latest["peTTM"]) if "peTTM" in df.columns and pd.notna(latest["peTTM"]) else None
+        pb = float(latest["pbMRQ"]) if "pbMRQ" in df.columns and pd.notna(latest["pbMRQ"]) else None
+        turn = float(latest["turn"]) if "turn" in df.columns and pd.notna(latest["turn"]) else None
+        if pe_min is not None and (pe is None or pe < float(pe_min)):
+            continue
+        if pe_max is not None and (pe is None or pe > float(pe_max)):
+            continue
+        if pb_min is not None and (pb is None or pb < float(pb_min)):
+            continue
+        if pb_max is not None and (pb is None or pb > float(pb_max)):
+            continue
+        if turn_min is not None and (turn is None or turn < float(turn_min)):
+            continue
+        meta = meta_map.get(code, {})
+        name = meta.get("name") or meta.get("full_name") or ""
+        industry = meta.get("industry") or ""
         rows.append({
             "code": code,
             "name": name,
@@ -318,24 +347,13 @@ def render_screener_result(job_id: int, params: dict) -> None:
 def render_watchlist_snapshot(job_id: int, params: dict) -> None:
     """CSV: UserWatchlist join User + stock_list."""
     import pandas as pd
-    import pymysql
     import pyarrow.parquet as pq
+    from factor_pipeline.db import get_conn
 
     owner = params.get("ownerUserId")
     print(f"watchlist_snapshot owner={owner or '<all>'}", flush=True)
 
-    # 从 .env 或环境变量读 DB 配置
-    import os
-    db_cfg = {
-        "host": os.environ.get("DB_HOST", "127.0.0.1"),
-        "port": int(os.environ.get("DB_PORT", "3306")),
-        "user": os.environ.get("DB_USER", "root"),
-        "password": os.environ.get("DB_PASSWORD", "Admin909217"),
-        "database": os.environ.get("DB_NAME", "stock_platform"),
-        "charset": "utf8mb4",
-    }
-    conn = pymysql.connect(**db_cfg)
-    try:
+    with get_conn() as conn:
         sql = """
             SELECT uw.userId, u.username, uw.code, uw.createdAt
             FROM UserWatchlist uw
@@ -349,8 +367,6 @@ def render_watchlist_snapshot(job_id: int, params: dict) -> None:
             else:
                 cur.execute(sql)
             rows = cur.fetchall()
-    finally:
-        conn.close()
 
     stock_list = pq.read_table(REPO_ROOT / "data" / "stock_list.parquet").to_pandas()
     name_by_code = {
@@ -363,7 +379,14 @@ def render_watchlist_snapshot(job_id: int, params: dict) -> None:
         import csv
         w = csv.writer(f)
         w.writerow(["userId", "username", "stockCode", "stockName", "addedAt"])
-        for user_id, username, code, created_at in rows:
+        for row in rows:
+            if isinstance(row, dict):
+                user_id = row["userId"]
+                username = row["username"]
+                code = row["code"]
+                created_at = row["createdAt"]
+            else:
+                user_id, username, code, created_at = row
             code_z = str(code).zfill(6)
             w.writerow([user_id, username, code_z, name_by_code.get(code_z, ""), str(created_at)])
 

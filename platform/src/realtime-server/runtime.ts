@@ -96,7 +96,7 @@ export function createRealtimeRuntime(prisma: PrismaClient): RealtimeRuntime {
   let latestStatsAt: number | null = null;
 
   bridge.onQuote((msg) => {
-    if (msg.type === "update") {
+    if (msg.type === "update" || msg.type === "snapshot") {
       subs.setLastQuotes(msg.quotes);
       subs.forEachClientInterest(msg.quotes, send);
     } else if (msg.type === "stats") {
@@ -120,14 +120,19 @@ export function createRealtimeRuntime(prisma: PrismaClient): RealtimeRuntime {
 
   bridge.start();
 
+  const aliveClients = new WeakSet<WebSocket>();
+
   wss.on("connection", (ws: WebSocket) => {
     const authed = ws as AuthedSocket;
     subs.addClient(ws);
+    aliveClients.add(ws);
     log.info(`user ${authed.userId} (${authed.username}) connected`);
 
     send(ws, statusMessage());
-    const snapshot = subs.snapshotForClient(ws);
-    send(ws, { type: "snapshot", quotes: snapshot });
+
+    ws.on("pong", () => {
+      aliveClients.add(ws);
+    });
 
     ws.on("message", (raw) => {
       let msg: ClientMessage;
@@ -137,8 +142,17 @@ export function createRealtimeRuntime(prisma: PrismaClient): RealtimeRuntime {
         send(ws, { type: "error", message: "invalid json" });
         return;
       }
-      if (msg.action === "subscribe") subs.subscribe(ws, msg.codes);
-      else if (msg.action === "unsubscribe") subs.unsubscribe(ws, msg.codes);
+      if (msg.action === "subscribe" || msg.action === "unsubscribe") {
+        if (!Array.isArray(msg.codes)) {
+          send(ws, { type: "error", message: "codes must be an array" });
+          return;
+        }
+        const validCodes = msg.codes
+          .filter((c): c is string => typeof c === "string" && /^\d{6}$/.test(c))
+          .slice(0, 200);
+        if (msg.action === "subscribe") subs.subscribe(ws, validCodes);
+        else subs.unsubscribe(ws, validCodes);
+      }
     });
 
     ws.on("close", () => {
@@ -146,6 +160,21 @@ export function createRealtimeRuntime(prisma: PrismaClient): RealtimeRuntime {
       log.info(`user ${authed.userId} disconnected`);
     });
   });
+
+  const heartbeatInterval = setInterval(() => {
+    for (const ws of wss.clients) {
+      if (!aliveClients.has(ws)) {
+        ws.terminate();
+        continue;
+      }
+      aliveClients.delete(ws);
+      try {
+        ws.ping();
+      } catch {
+        ws.terminate();
+      }
+    }
+  }, 30_000);
 
   // Push a status refresh every 60s so off-hours clients learn about state changes
   const statusInterval = setInterval(() => {
@@ -197,6 +226,14 @@ export function createRealtimeRuntime(prisma: PrismaClient): RealtimeRuntime {
       return true;
     }
 
+    const remote = req.socket.remoteAddress ?? "";
+    const isLoopback = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
+    if (!isLoopback) {
+      res.writeHead(403, { "Content-Type": "text/plain" });
+      res.end("forbidden");
+      return true;
+    }
+
     let url: URL;
     try {
       url = new URL(req.url ?? "/", "http://localhost");
@@ -226,6 +263,7 @@ export function createRealtimeRuntime(prisma: PrismaClient): RealtimeRuntime {
 
   const close = async (): Promise<void> => {
     clearInterval(statusInterval);
+    clearInterval(heartbeatInterval);
     bridge.stop();
     const closed = new Promise<void>((resolve) => {
       wss.close(() => resolve());

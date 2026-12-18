@@ -1,9 +1,16 @@
 "use client";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { App, Button, Card, Col, Descriptions, Form, Input, Row, Space, Tag, Typography } from "antd";
+import { App, Button, Card, Col, Descriptions, Form, Input, Row, Space, Tag } from "antd";
 import type { AuthUser } from "@/types/auth";
+import { formatDateTime } from "@/lib/datetime-format";
 import { apiErrorMessage } from "@/lib/ui-errors";
+
+const ROLE_LABELS: Record<string, string> = {
+  admin: "管理员",
+  researcher: "研究员",
+  viewer: "观察员",
+};
 
 interface Props { user: AuthUser }
 
@@ -91,8 +98,13 @@ export function MePage({ user }: Props) {
   }
 
   return (
-    <Space direction="vertical" style={{ width: "100%" }} size="middle">
-      <Typography.Title level={3} style={{ margin: 0 }}>个人资料</Typography.Title>
+    <div className="page-stack">
+      <div className="page-head">
+        <div>
+          <h1 className="page-title">个人资料</h1>
+          <p className="page-subtitle">查看账户信息、角色权限与修改登录密码</p>
+        </div>
+      </div>
 
       <Card size="small" title="账户信息">
         <Descriptions column={1} size="small">
@@ -102,12 +114,12 @@ export function MePage({ user }: Props) {
           <Descriptions.Item label="角色">
             <Space size={4}>
               {user.roles.map(r => (
-                <Tag key={r} color="blue">{r}</Tag>
+                <Tag key={r} color="blue">{ROLE_LABELS[r] ?? r}</Tag>
               ))}
             </Space>
           </Descriptions.Item>
           <Descriptions.Item label="创建时间">
-            {new Date(user.createdAt).toLocaleString("zh-CN")}
+            {formatDateTime(user.createdAt)}
           </Descriptions.Item>
         </Descriptions>
       </Card>
@@ -195,6 +207,6 @@ export function MePage({ user }: Props) {
           </Card>
         </Col>
       </Row>
-    </Space>
+    </div>
   );
 }

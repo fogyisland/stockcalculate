@@ -16,6 +16,7 @@ const eslintConfig = [
     ignores: [
       "node_modules/**",
       ".next/**",
+      ".next-*/**",
       "out/**",
       "next-env.d.ts",
       "src/lib/meihua/_build/**",

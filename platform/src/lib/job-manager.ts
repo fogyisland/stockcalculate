@@ -6,6 +6,7 @@ import path from "path";
 import { promises as fs } from "fs";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { NotFoundError } from "@/lib/api-error";
 import { CronExpressionParser } from "cron-parser";
 import { resolvePythonBin, withNetworkProxyEnv } from "./network-settings-store";
 import { requestScreenerSnapshotRefresh } from "./screener-snapshot-signal";
@@ -60,6 +61,7 @@ function truncateErr(msg: string): string {
 interface Internal {
   currentProc: ChildProcess | null;
   currentJobId: number | null;
+  startingJob: boolean;
   pendingQueue: number[];
   logBuffers: Map<number, string[]>;
 }
@@ -84,6 +86,7 @@ export class JobManager {
     this.state = {
       currentProc: null,
       currentJobId: null,
+      startingJob: false,
       pendingQueue: [],
       logBuffers: new Map(),
     };
@@ -180,7 +183,12 @@ export class JobManager {
   }
 
   async cancelSchedule(id: number): Promise<void> {
-    await prisma.collectionJob.delete({ where: { id } });
+    const res = await prisma.collectionJob.deleteMany({
+      where: { id, trigger: "scheduled", status: "pending" },
+    });
+    if (res.count === 0) {
+      throw new NotFoundError("scheduled job not found");
+    }
   }
 
   private async tickScheduler(): Promise<void> {
@@ -240,25 +248,31 @@ export class JobManager {
   }
 
   private async runNext(): Promise<void> {
-    if (this.state.currentProc) return;
-    const nextId = this.state.pendingQueue.shift();
-    if (nextId === undefined) return;
+    if (this.state.currentProc || this.state.startingJob) return;
+    this.state.startingJob = true;
+    try {
+      const nextId = this.state.pendingQueue.shift();
+      if (nextId === undefined) return;
 
-    const job = await prisma.collectionJob.findUnique({ where: { id: nextId } });
-    if (!job || job.status !== "pending") {
-      await this.runNext();
-      return;
+      const job = await prisma.collectionJob.findUnique({ where: { id: nextId } });
+      if (!job || job.status !== "pending") {
+        this.state.startingJob = false;
+        await this.runNext();
+        return;
+      }
+
+      this.state.currentJobId = nextId;
+      this.state.logBuffers.set(nextId, []);
+      await this.runOne(
+        nextId,
+        job.taskName as TaskName,
+        job.trigger as TriggerKind,
+        job.cron,
+        job.params,
+      );
+    } finally {
+      this.state.startingJob = false;
     }
-
-    this.state.currentJobId = nextId;
-    this.state.logBuffers.set(nextId, []);
-    await this.runOne(
-      nextId,
-      job.taskName as TaskName,
-      job.trigger as TriggerKind,
-      job.cron,
-      job.params,
-    );
   }
 
   private async runOne(
@@ -321,9 +335,10 @@ export class JobManager {
       }
     });
 
-    proc.on("exit", async (code) => {
+    proc.on("close", async (code) => {
       this.state.currentProc = null;
       this.state.currentJobId = null;
+      this.state.logBuffers.delete(jobId);
       const finishedAt = new Date();
 
       // ARTIFACT_PATH 解析 (仅 taskName=report 关心)
@@ -394,106 +409,91 @@ export class JobManager {
         // Bound for VARCHAR(191) — see MAX_ERR_LEN comment above.
         errMsg = truncateErr(errMsg);
       }
-      await prisma.collectionJob.update({
-        where: { id: jobId },
-        data: {
-          status: ok ? "done" : "failed",
-          finishedAt,
-          logTail: allLog.slice(-8000),
-          error: ok ? null : errMsg,
-          artifactPath,
-          artifactSize,
-          artifactMime,
-        },
-      });
-
-      // Daily parquet files may have changed (even on partial failure). Drop a
-      // signal so the next screener/dashboard read rebuilds the snapshot in the
-      // background; this module stays free of the DuckDB native import.
-      if (taskName === "daily") {
-        void requestScreenerSnapshotRefresh(
-          `daily job #${jobId} ${ok ? "done" : "failed"}`,
-        ).catch((err) => {
-          console.warn(
-            `[job-manager] failed to request screener snapshot refresh after job #${jobId}:`,
-            err,
-          );
+      try {
+        await prisma.collectionJob.update({
+          where: { id: jobId },
+          data: {
+            status: ok ? "done" : "failed",
+            finishedAt,
+            logTail: allLog.slice(-8000),
+            error: ok ? null : errMsg,
+            artifactPath,
+            artifactSize,
+            artifactMime,
+          },
         });
-      }
 
-      // Phase 7 T9: factor_analysis is the only factor_pipeline subcommand
-      // that emits a JSON result payload on stdout. The other 8 subcommands
-      // (ingest_daily / compute / predict / retrain / backtest /
-      // refresh_universe / ingest_announcements / ingest_monitor) only print
-      // ``STATUS=ok`` — they MUST NOT be JSON-parsed or they would break.
-      // We branch on ``pipelineCmd === "factor_analysis"`` exclusively.
-      // The JSON line is emitted BEFORE the ``STATUS=ok`` sentinel (per
-      // ``_run_factor_analysis``); we find the line whose first non-whitespace
-      // char is ``{`` and which successfully parses as a JSON object.
-      if (ok && isFactorAnalysis && paramsObj.runId) {
-        try {
-          const jsonLine = allLog
-            .split(/\r?\n/)
-            .map(l => l.replace(/^\[err\]\s*/, "").trim())
-            .reverse()
-            .find(l => l.startsWith("{"));
-          if (jsonLine) {
-            JSON.parse(jsonLine); // validate
-            await prisma.factorAnalysisRun.update({
-              where: { runId: paramsObj.runId },
-              data: {
-                status: "done",
-                resultsJson: jsonLine,
-                finishedAt,
-              },
-            });
-          } else {
-            // No JSON payload emitted — mark the row failed with a
-            // descriptive error so the operator sees why the results
-            // page is empty.
+        if (taskName === "daily") {
+          void requestScreenerSnapshotRefresh(
+            `daily job #${jobId} ${ok ? "done" : "failed"}`,
+          ).catch((err) => {
+            console.warn(
+              `[job-manager] failed to request screener snapshot refresh after job #${jobId}:`,
+              err,
+            );
+          });
+        }
+
+        if (ok && isFactorAnalysis && paramsObj.runId) {
+          try {
+            const jsonLine = allLog
+              .split(/\r?\n/)
+              .map(l => l.replace(/^\[err\]\s*/, "").trim())
+              .reverse()
+              .find(l => l.startsWith("{"));
+            if (jsonLine) {
+              JSON.parse(jsonLine); // validate
+              await prisma.factorAnalysisRun.update({
+                where: { runId: paramsObj.runId },
+                data: {
+                  status: "done",
+                  resultsJson: jsonLine,
+                  finishedAt,
+                },
+              });
+            } else {
+              await prisma.factorAnalysisRun.update({
+                where: { runId: paramsObj.runId },
+                data: {
+                  status: "failed",
+                  error: truncateErr("factor_analysis stdout missing JSON payload"),
+                  finishedAt,
+                },
+              });
+            }
+          } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
             await prisma.factorAnalysisRun.update({
               where: { runId: paramsObj.runId },
               data: {
                 status: "failed",
-                error: truncateErr("factor_analysis stdout missing JSON payload"),
+                error: truncateErr(`factor_analysis JSON parse failed: ${msg}`),
                 finishedAt,
               },
             });
           }
-        } catch (e) {
-          // Parse / DB failure — fall back to the failed path so the
-          // row surfaces the parse error to the operator.
-          const msg = e instanceof Error ? e.message : String(e);
+        } else if (!ok && isFactorAnalysis && paramsObj.runId) {
           await prisma.factorAnalysisRun.update({
             where: { runId: paramsObj.runId },
             data: {
               status: "failed",
-              error: truncateErr(`factor_analysis JSON parse failed: ${msg}`),
+              error: errMsg || null,
               finishedAt,
             },
           });
         }
-      } else if (!ok && isFactorAnalysis && paramsObj.runId) {
-        // factor_analysis exited non-zero — mirror the collection_job
-        // error into FactorAnalysisRun so the runs page shows the cause.
-        await prisma.factorAnalysisRun.update({
-          where: { runId: paramsObj.runId },
-          data: {
-            status: "failed",
-            error: errMsg || null,
-            finishedAt,
-          },
-        });
+      } catch (err) {
+        console.error(`[job-manager] post-close DB update failed for job #${jobId}:`, err);
+      } finally {
+        await this.rescheduleIfCron(taskName, originalTrigger, originalCron, originalParams);
+        await this.runNext();
       }
-
-      await this.rescheduleIfCron(taskName, originalTrigger, originalCron, originalParams);
-
-      await this.runNext();
     });
 
     proc.on("error", async (err) => {
       this.state.currentProc = null;
       this.state.currentJobId = null;
+      this.state.logBuffers.delete(jobId);
       await prisma.collectionJob.update({
         where: { id: jobId },
         data: {
@@ -617,6 +617,10 @@ function buildCommand(
         lookback?: number;
         trainEnd?: string;
         trainStart?: string;
+        startDate?: string;
+        strategy?: string;
+        modelVersion?: string;
+        userId?: number;
       };
       const args: string[] = ["-u", "-m", "factor_pipeline", fp.pipelineCmd ?? ""];
       if (fp.pipelineCmd === "factor_analysis") {
@@ -630,6 +634,13 @@ function buildCommand(
         // look-back ending today.
         if (fp.trainEnd) args.push("--train-end", fp.trainEnd);
         if (fp.trainStart) args.push("--train-start", fp.trainStart);
+      }
+      if (fp.pipelineCmd === "backtest") {
+        if (fp.startDate) args.push("--start-date", fp.startDate);
+        if (fp.endDate) args.push("--end-date", fp.endDate);
+        if (fp.strategy) args.push("--strategy", fp.strategy);
+        if (fp.modelVersion) args.push("--model-version", fp.modelVersion);
+        if (typeof fp.userId === "number") args.push("--user-id", String(fp.userId));
       }
       return { cmd: resolvePythonBin(), args };
     }

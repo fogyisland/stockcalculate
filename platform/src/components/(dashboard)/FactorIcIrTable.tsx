@@ -1,5 +1,5 @@
 "use client";
-import { Table } from "antd";
+import { Table, Tooltip } from "antd";
 import type { FactorIcIrRow } from "@/lib/factor-analysis-types";
 
 export default function FactorIcIrTable({
@@ -19,7 +19,7 @@ export default function FactorIcIrTable({
       scroll={{ x: 640 }}
       columns={[
         {
-          title: "Factor",
+          title: "因子名称",
           dataIndex: "factorName",
           render: (name: string) =>
             onRowClick ? (
@@ -35,23 +35,39 @@ export default function FactorIcIrTable({
             ),
         },
         {
-          title: "IC mean",
+          title: (
+            <Tooltip title="信息系数均值（Rank IC），衡量因子值与未来收益的相关性">
+              IC 均值
+            </Tooltip>
+          ),
           dataIndex: "icMean",
           sorter: (a, b) => a.icMean - b.icMean,
           render: (v: number) => (
-            <span style={{ color: v >= 0 ? "#cf1322" : "#389e0d" }}>{v.toFixed(4)}</span>
+            <span style={{ color: v >= 0 ? "var(--up)" : "var(--down)" }}>{v.toFixed(4)}</span>
           ),
         },
-        { title: "IC std", dataIndex: "icStd", render: (v: number) => v.toFixed(4) },
         {
-          title: "IR",
+          title: (
+            <Tooltip title="信息系数标准差，衡量因子预测能力的稳定性">
+              IC 标准差
+            </Tooltip>
+          ),
+          dataIndex: "icStd",
+          render: (v: number) => v.toFixed(4),
+        },
+        {
+          title: (
+            <Tooltip title="信息比率（IC 均值 / IC 标准差），绝对值越大选股稳定性越强">
+              IR 比率
+            </Tooltip>
+          ),
           dataIndex: "ir",
           sorter: (a, b) => a.ir - b.ir,
           render: (v: number) => (
-            <span style={{ color: v >= 0 ? "#cf1322" : "#389e0d" }}>{v.toFixed(3)}</span>
+            <span style={{ color: v >= 0 ? "var(--up)" : "var(--down)" }}>{v.toFixed(3)}</span>
           ),
         },
-        { title: "nDays", dataIndex: "nDays", sorter: (a, b) => a.nDays - b.nDays },
+        { title: "有效天数", dataIndex: "nDays", sorter: (a, b) => a.nDays - b.nDays },
       ]}
     />
   );

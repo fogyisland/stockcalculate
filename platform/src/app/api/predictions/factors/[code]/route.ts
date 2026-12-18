@@ -36,10 +36,20 @@ export const GET = apiHandler<{ code: string }>(async (req, { params }) => {
   const rawDate = req.nextUrl.searchParams.get("date");
   const date = normalizeTradeDate(rawDate) || todayInBeijing();
 
-  const rows = await prisma.dailyFactor.findMany({
-    where: { code, tradeDate: date },
-    orderBy: { factorName: "asc" },
-  });
+  const [rows, catalog] = await Promise.all([
+    prisma.dailyFactor.findMany({
+      where: { code, tradeDate: date },
+      orderBy: { factorName: "asc" },
+    }),
+    prisma.factorCatalog.findMany({
+      select: { factorName: true, dimension: true },
+    }),
+  ]);
+  const dimMap = new Map(catalog.map((c) => [c.factorName, c.dimension]));
+  const factors = rows.map((r) => ({
+    ...r,
+    dimension: dimMap.get(r.factorName) ?? "other",
+  }));
 
-  return NextResponse.json({ code, date, count: rows.length, factors: rows });
+  return NextResponse.json({ code, date, count: factors.length, factors });
 });

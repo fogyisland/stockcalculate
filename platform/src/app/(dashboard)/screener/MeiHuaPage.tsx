@@ -112,8 +112,10 @@ export function MeiHuaPage() {
 
   // Cancel any pending debounce on unmount so we don't fire after the page is gone.
   useEffect(() => {
+    const seqRef = reqIdRef;
     return () => {
       if (debounceRef.current !== null) window.clearTimeout(debounceRef.current);
+      seqRef.current += 1;
     };
   }, []);
 

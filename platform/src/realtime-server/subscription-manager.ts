@@ -8,20 +8,16 @@
 import type { WebSocket } from "ws";
 import type { ServerMessage, Quote } from "./types";
 
-type UpdateHandler = (quotes: Record<string, Quote>) => void;
+const MAX_CLIENT_SUBS = 200;
+
 type UnionChangeHandler = (union: Set<string>) => void;
 
 export class SubscriptionManager {
   private perClient = new Map<WebSocket, Set<string>>();
   private union = new Set<string>();
-  private updateHandlers: UpdateHandler[] = [];
   private unionChangeHandlers: UnionChangeHandler[] = [];
   /** Last received quotes per code, used to send snapshot to new clients. */
   private lastQuotes = new Map<string, Quote>();
-
-  onUpdate(h: UpdateHandler): void {
-    this.updateHandlers.push(h);
-  }
 
   /** Called whenever the global union of subscriptions changes (after addClient,
    * removeClient, subscribe, unsubscribe). Handlers should not mutate the
@@ -34,7 +30,6 @@ export class SubscriptionManager {
     for (const [code, q] of Object.entries(quotes)) {
       this.lastQuotes.set(code, q);
     }
-    for (const h of this.updateHandlers) h(quotes);
   }
 
   addClient(ws: WebSocket): void {
@@ -50,7 +45,10 @@ export class SubscriptionManager {
   subscribe(ws: WebSocket, codes: string[]): void {
     const set = this.perClient.get(ws);
     if (!set) return;
-    for (const c of codes) set.add(c);
+    for (const c of codes) {
+      if (set.size >= MAX_CLIENT_SUBS) break;
+      set.add(c);
+    }
     this.recomputeUnion();
   }
 
@@ -108,6 +106,9 @@ export class SubscriptionManager {
     const next = new Set<string>();
     for (const set of this.perClient.values()) {
       for (const c of set) next.add(c);
+    }
+    if (next.size === this.union.size && [...next].every((c) => this.union.has(c))) {
+      return;
     }
     this.union = next;
     for (const h of this.unionChangeHandlers) h(this.union);

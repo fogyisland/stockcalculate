@@ -12,8 +12,12 @@ const progressCache = new TtlCache<ProgressInfo>(8);
 
 export const GET = withApiErrorMapping<{ id: string }>(async (_req, { params }) => {
   await requirePermission("job:run");
-  const { id } = await params;
-  const job = await JobManager.getInstance().getJob(Number(id));
+  const { id: rawId } = await params;
+  const id = Number(rawId);
+  if (!Number.isInteger(id) || id <= 0) {
+    return NextResponse.json({ error: "invalid id" }, { status: 400 });
+  }
+  const job = await JobManager.getInstance().getJob(id);
   if (!job) return NextResponse.json({ error: "not found" }, { status: 404 });
   const dir: ProgressDir =
     job.taskName === "daily" ? "daily" :

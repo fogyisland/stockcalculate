@@ -59,7 +59,10 @@ def compute_universe(week_start: str) -> int:
         # Skip control files written by the fetcher.
         if p.stem.startswith("_"):
             continue
-        df = pd.read_parquet(p).tail(20)
+        try:
+            df = pd.read_parquet(p, columns=["code", "close", "volume"]).tail(20)
+        except Exception:  # noqa: BLE001
+            continue
         if len(df) < 20:
             continue
         if "close" not in df.columns or "volume" not in df.columns:

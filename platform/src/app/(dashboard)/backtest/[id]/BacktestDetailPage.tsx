@@ -12,6 +12,7 @@ import {
   Spin,
   Statistic,
   Table,
+  Tooltip,
   Typography,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
@@ -218,7 +219,7 @@ export function BacktestDetailPage() {
           </Col>
           <Col xs={12} sm={8} lg={4}>
             <Statistic
-              title="Sharpe"
+              title={<Tooltip title="年化夏普比率，衡量每单位波动风险的超额收益">Sharpe</Tooltip>}
               value={run.sharpe ?? 0}
               formatter={() => formatNum(run.sharpe)}
             />
@@ -232,14 +233,14 @@ export function BacktestDetailPage() {
           </Col>
           <Col xs={12} sm={8} lg={4}>
             <Statistic
-              title="命中率"
+              title={<Tooltip title="单笔收益超过 3% 的强势交易占比">命中率</Tooltip>}
               value={run.hitRate ?? 0}
               formatter={() => formatPct(run.hitRate)}
             />
           </Col>
           <Col xs={12} sm={8} lg={4}>
             <Statistic
-              title="胜率"
+              title={<Tooltip title="单笔收益为正（> 0%）的交易占比">胜率</Tooltip>}
               value={run.winRate ?? 0}
               formatter={() => formatPct(run.winRate)}
             />

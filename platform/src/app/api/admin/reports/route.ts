@@ -53,8 +53,10 @@ export const GET = apiHandler(async (req: NextRequest) => {
   await requirePermission("report:config");
   const url = new URL(req.url);
   const type = url.searchParams.get("type");
-  const page = Math.max(1, parseInt(url.searchParams.get("page") ?? "1", 10));
-  const limit = Math.min(100, Math.max(1, parseInt(url.searchParams.get("limit") ?? "20", 10)));
+  const rawPage = Number(url.searchParams.get("page") ?? "1");
+  const rawLimit = Number(url.searchParams.get("limit") ?? "20");
+  const page = Math.max(1, Number.isFinite(rawPage) ? Math.trunc(rawPage) : 1);
+  const limit = Math.min(100, Math.max(1, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 20));
 
   // MySQL 不支持 Prisma JSON path filter; fetch all then JS-filter by params.type
   const all = await prisma.collectionJob.findMany({

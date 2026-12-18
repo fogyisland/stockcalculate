@@ -26,25 +26,49 @@ export const runtime = "nodejs";
 // 365-day look-back ending today.
 const DATE_RE = /^\d{4}-?\d{2}-?\d{2}$/;
 
+function parseValidYmdMs(raw: string): number {
+  if (!DATE_RE.test(raw)) return Number.NaN;
+  const compact = raw.replace(/-/g, "");
+  const y = Number(compact.slice(0, 4));
+  const m = Number(compact.slice(4, 6));
+  const d = Number(compact.slice(6, 8));
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+    return Number.NaN;
+  }
+  return dt.getTime();
+}
+
 export const POST = apiHandler(async (req: NextRequest) => {
   await requirePermission("report:config");
 
   const body = (await req.json().catch(() => null)) as unknown;
   let trainEnd: string | undefined;
   let trainStart: string | undefined;
+  let startMs = Number.NaN;
+  let endMs = Number.NaN;
   if (body && typeof body === "object" && !Array.isArray(body)) {
     const record = body as Record<string, unknown>;
     if (record.trainEnd !== undefined && record.trainEnd !== null) {
-      if (typeof record.trainEnd !== "string" || !DATE_RE.test(record.trainEnd.trim())) {
+      if (typeof record.trainEnd !== "string") {
         throw new BadRequestError("invalid trainEnd");
       }
-      trainEnd = record.trainEnd.trim();
+      const trimmed = record.trainEnd.trim();
+      endMs = parseValidYmdMs(trimmed);
+      if (Number.isNaN(endMs)) throw new BadRequestError("invalid trainEnd");
+      trainEnd = trimmed;
     }
     if (record.trainStart !== undefined && record.trainStart !== null) {
-      if (typeof record.trainStart !== "string" || !DATE_RE.test(record.trainStart.trim())) {
+      if (typeof record.trainStart !== "string") {
         throw new BadRequestError("invalid trainStart");
       }
-      trainStart = record.trainStart.trim();
+      const trimmed = record.trainStart.trim();
+      startMs = parseValidYmdMs(trimmed);
+      if (Number.isNaN(startMs)) throw new BadRequestError("invalid trainStart");
+      trainStart = trimmed;
+    }
+    if (!Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs < startMs) {
+      throw new BadRequestError("trainEnd must be on or after trainStart");
     }
   }
 

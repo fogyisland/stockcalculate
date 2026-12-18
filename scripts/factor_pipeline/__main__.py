@@ -187,14 +187,23 @@ def _run_backtest() -> str:
     from factor_pipeline.backtest import run_backtest
     from factor_pipeline.db import query_one
 
-    m = query_one("SELECT version FROM modelartifact WHERE isActive = 1")
-    if not m:
-        print("no active model artifact; skipping backtest", file=sys.stderr)
-        return ""
-    end = _today_iso()
-    start = (datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
-    run_id = run_backtest(m["version"], start, end)
-    print(f"backtest: run_id={run_id!r} model={m['version']}")
+    requested_version = _arg_value("--model-version", "active")
+    if not requested_version or requested_version == "active":
+        m = query_one("SELECT version FROM modelartifact WHERE isActive = 1")
+        if not m:
+            raise RuntimeError("no active model artifact; cannot run backtest")
+        version = m["version"]
+    else:
+        version = requested_version
+
+    end = _arg_value("--end-date", _today_iso())
+    default_start = (datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
+    start = _arg_value("--start-date", default_start)
+    raw_uid = _arg_value("--user-id", "")
+    user_id = int(raw_uid) if raw_uid.isdigit() else None
+
+    run_id = run_backtest(version, start, end, user_id=user_id)
+    print(f"backtest: run_id={run_id!r} model={version} range={start}..{end}")
     return run_id
 
 

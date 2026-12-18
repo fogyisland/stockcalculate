@@ -18,10 +18,21 @@ export const GET = withApiErrorMapping(async (req: NextRequest) => {
   const includeProgress = sp.get("includeProgress") === "1";
   const tn = sp.get("taskName");
   const st = sp.get("status");
-  if (tn) filter.taskName = tn as TaskName;
-  if (st) filter.status = st as JobStatus;
-  const limit = sp.get("limit");
-  if (limit) filter.limit = Number(limit);
+  const VALID_TASKS: readonly string[] = ["stock_list", "daily", "minute", "adjust_factors", "report"];
+  const VALID_STATUSES: readonly string[] = ["pending", "running", "done", "failed"];
+  if (tn) {
+    if (!VALID_TASKS.includes(tn)) return NextResponse.json({ error: "invalid taskName" }, { status: 400 });
+    filter.taskName = tn as TaskName;
+  }
+  if (st) {
+    if (!VALID_STATUSES.includes(st)) return NextResponse.json({ error: "invalid status" }, { status: 400 });
+    filter.status = st as JobStatus;
+  }
+  const rawLimit = sp.get("limit");
+  if (rawLimit !== null) {
+    const parsedLimit = Number(rawLimit);
+    filter.limit = Math.min(200, Math.max(1, Number.isFinite(parsedLimit) ? Math.trunc(parsedLimit) : 50));
+  }
   const jobs = await JobManager.getInstance().listJobs(filter);
   const progress: Record<number, ProgressInfo> = {};
   if (!includeProgress) return NextResponse.json({ jobs });
