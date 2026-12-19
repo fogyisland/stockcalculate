@@ -15,7 +15,14 @@ const G = globalThis as GlobalWithBoot;
 async function boot(): Promise<void> {
   const { JobManager } = await import("./job-manager");
   const { ensureFactorCrons } = await import("./factor-jobs");
-  JobManager.getInstance().start();
+  try {
+    // start() 是异步的（会做 stale 任务回收），必须 await —— 否则失败会变成
+    // unhandled rejection，在启动日志里刷一长串 Prisma 堆栈。
+    await JobManager.getInstance().start();
+    console.log("[boot-services] JobManager started");
+  } catch (err) {
+    console.error("[boot-services] JobManager 启动失败：", err);
+  }
   try {
     const created = await ensureFactorCrons();
     if (created.length > 0) {
@@ -24,7 +31,6 @@ async function boot(): Promise<void> {
   } catch (err) {
     console.error("[boot-services] ensureFactorCrons failed:", err);
   }
-  console.log("[boot-services] JobManager started");
 }
 
 /** 幂等：并发调用共享同一个 Promise，失败后允许重试。 */

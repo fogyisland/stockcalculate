@@ -255,12 +255,25 @@ fi
 
 if [ "$NO_DB" = "0" ]; then
   echo "[remote] prisma migrate deploy"
-  npx prisma migrate deploy
+  # 库连不上（库不存在 / 账号密码错 / 3306 未放行）时**不要中断整个部署**：
+  # 服务照常启动并熔断到 /init，由向导第 1 步修正连接串后重新建表。
+  if ! npx prisma migrate deploy; then
+    echo "[remote] ⚠️ 数据库迁移失败（可能是库不存在 / 账号密码错 / 3306 未放行）" >&2
+    echo "[remote]    服务仍会启动；打开 http://<主机>:${PORT}/init 在第 1 步修正连接串并建表" >&2
+  fi
 
-  # 全新库没有任何账号，而 /admin/init 需要登录后才能访问（鸡生蛋）。
-  # 空库时创建默认账号（admin/admin、viewer/viewer）；已有账号则完全跳过。
-  echo "[remote] seed:if-empty"
-  npm run seed:if-empty
+  # 默认**不再**自动创建 admin/admin、viewer/viewer：这两个账号口令公开，而且一旦
+  # 建出来站点就会被判定为「已初始化」，/init 向导随即封禁、无法使用。
+  # 空库请走 /init 向导第 3 步创建自己的管理员；确实需要默认账号时显式设置
+  # SEED_DEFAULT_ACCOUNTS=1（仅在受控网络内、且初始化完成后请立即改密）。
+  if [ "${SEED_DEFAULT_ACCOUNTS:-0}" = "1" ]; then
+    echo "[remote] seed:if-empty（SEED_DEFAULT_ACCOUNTS=1，创建 admin/admin、viewer/viewer）"
+    if ! npm run seed:if-empty; then
+      echo "[remote] ⚠️ seed:if-empty 失败，跳过（可在 /init 向导第 3 步创建管理员）" >&2
+    fi
+  else
+    echo "[remote] 跳过默认账号播种（空库由 /init 向导第 3 步创建管理员）"
+  fi
 fi
 
 if [ "$DO_RESTART" = "1" ]; then
@@ -293,4 +306,4 @@ echo "[remote] 排查：systemctl status ${SERVICE}.service / tail -n 100 /tmp/$
 exit 1
 REMOTE_SCRIPT
 
-log "全部完成。浏览器访问 http://<云端IP>:${PORT}/ 执行数据初始化（/admin/init）。"
+log "全部完成。浏览器访问 http://<云端IP>:${PORT}/init 完成初始化（数据库连接 → Python 环境 → 管理员账号 → 数据播种）；已初始化的站点直接访问 / 登录。"

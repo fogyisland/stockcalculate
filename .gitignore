@@ -2,6 +2,10 @@
 __pycache__/
 *.pyc
 
+# Python 虚拟环境（由 /init 向导或 npm run setup 在应用根创建，绝不入 Git / 部署包）
+.venv/
+venv/
+
 # Node 依赖与构建产物
 node_modules/
 .next/

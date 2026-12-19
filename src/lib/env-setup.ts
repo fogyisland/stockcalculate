@@ -204,22 +204,46 @@ async function computeEnvStatus(): Promise<EnvStatus> {
 
   const databaseUrl = process.env.DATABASE_URL?.trim();
   const databaseUrlInFile = envFile.values.DATABASE_URL?.trim();
+
+  // 「配了连接串」不等于「数据库可用」：首次部署最常见的卡点就是库还没建 / 密码错 /
+  // 3306 没放行。这里做一次轻量 ping（SELECT 1），把结果如实反映到自检里。
+  let databaseError: string | null = null;
+  if (databaseUrl) {
+    try {
+      const { getPrismaClient } = await import("./prisma");
+      await getPrismaClient().$queryRaw`SELECT 1`;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      // Prisma 错误首行是 "Invalid `prisma.$queryRaw()` invocation:"，真正原因在后面，
+      // 这里跳过这类前缀行，取第一条有信息量的行。
+      const meaningful = message
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line && !/^Invalid `prisma\./.test(line));
+      databaseError = meaningful[0] ?? message;
+    }
+  }
+
   items.push({
     id: "databaseUrl",
     title: "数据库连接（DATABASE_URL）",
     // CLI（npm run setup --check）不需要登录：只要 .env 里有值就算就绪。
     // Web 页面必须靠「进程内已加载」才能登录，因此那种场景下要给 warn。
-    level: databaseUrl ? "ok" : databaseUrlInFile ? "warn" : "error",
-    detail: databaseUrl
-      ? "已配置（进程内可见）"
-      : databaseUrlInFile
-        ? ".env 中有值，但当前进程未加载"
-        : "未配置 —— 所有数据库接口都会失败",
-    hint: databaseUrl
-      ? undefined
-      : databaseUrlInFile
-        ? "重启服务，或在 /init 向导里重新点「连接并建表」把配置热加载到当前进程"
-        : `在 ${ENV_FILE_PATH} 中写入 DATABASE_URL="mysql://<用户>:<密码>@127.0.0.1:3306/stock_platform"，或执行 npm run setup`,
+    level: databaseUrl ? (databaseError ? "error" : "ok") : databaseUrlInFile ? "warn" : "error",
+    detail: databaseError
+      ? `已配置但连不上：${databaseError}`
+      : databaseUrl
+        ? "已配置且可连接（进程内可见）"
+        : databaseUrlInFile
+          ? ".env 中有值，但当前进程未加载"
+          : "未配置 —— 所有数据库接口都会失败",
+    hint: databaseError
+      ? "在 /init 向导第 1 步重新填写连接串并建表；或确认 MySQL 已启动、库已创建、3306 已放行"
+      : databaseUrl
+        ? undefined
+        : databaseUrlInFile
+          ? "重启服务，或在 /init 向导里重新点「连接并建表」把配置热加载到当前进程"
+          : `在 ${ENV_FILE_PATH} 中写入 DATABASE_URL="mysql://<用户>:<密码>@127.0.0.1:3306/stock_platform"，或执行 npm run setup`,
   });
 
   const writable = await isEnvFileWritable();
