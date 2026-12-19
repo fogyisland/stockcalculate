@@ -52,7 +52,20 @@ function compactDate(raw: unknown, context: string): string {
 // resets for existing users)
 // ---------------------------------------------------------------------------
 
-export async function seedRbac(): Promise<SeedStepOutcome> {
+export interface SeedRbacOptions {
+  /**
+   * 是否补建内置默认账号（admin/admin、viewer/viewer）。
+   *
+   * 初始化向导在第 3 步已经创建了自定义管理员，因此第 4 步播种时必须传 `false`，
+   * 否则会把口令公开的默认账号重新建出来。
+   */
+  createDefaultUsers?: boolean;
+}
+
+export async function seedRbac(
+  options: SeedRbacOptions = {},
+): Promise<SeedStepOutcome> {
+  const createDefaultUsers = options.createDefaultUsers ?? true;
   let inserted = 0;
   let updated = 0;
   let skipped = 0;
@@ -143,7 +156,7 @@ export async function seedRbac(): Promise<SeedStepOutcome> {
   const userRoleKeys = new Set(
     existingUserRoles.map((row) => `${row.userId}:${row.roleId}`),
   );
-  for (const userDef of DEFAULT_USERS) {
+  for (const userDef of createDefaultUsers ? DEFAULT_USERS : []) {
     const roleId = roleIdByCode.get(userDef.roleCode);
     if (roleId === undefined) {
       throw new Error(`默认账号 ${userDef.username} 的角色 ${userDef.roleCode} 不存在`);
@@ -180,9 +193,11 @@ export async function seedRbac(): Promise<SeedStepOutcome> {
     updated,
     skipped,
     total: inserted + updated + skipped,
-    message:
-      `权限 ${PERMISSIONS.length} · 角色 ${ROLES.length} · ` +
-      `默认账号 ${DEFAULT_USERS.length}（已存在账号保留原密码）`,
+    message: createDefaultUsers
+      ? `权限 ${PERMISSIONS.length} · 角色 ${ROLES.length} · ` +
+        `默认账号 ${DEFAULT_USERS.length}（已存在账号保留原密码）`
+      : `权限 ${PERMISSIONS.length} · 角色 ${ROLES.length} · ` +
+        "未创建内置默认账号（管理员已在向导第 3 步创建）",
   };
 }
 

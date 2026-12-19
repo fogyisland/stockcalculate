@@ -161,37 +161,45 @@ npm run start:prod                        # tsx server.ts --prod --port 3855（�
 若云端不使用 git，而是 rsync/scp 同步文件，请同步应用根下的全部路径
 （`package.json`、`src/`、`prisma/`、`server.ts`、`scripts/`、`data/`）。
 
-### 3.4 首次环境初始化（`.env` / 虚拟环境 / Python 依赖）
+### 3.4 首次环境初始化（`.env` / 虚拟环境 / Python 依赖 / 管理员 / 播种）
 
 部署包**不携带** `.env` 与 `.venv`，这两样必须在服务器上生成。
-提供两条等价路径，共用同一套实现（`src/lib/env-setup.ts`）：
+提供两条等价路径，共用同一套实现（`src/lib/env-setup.ts` 等）：
 
-**A. 页面向导（推荐，免登录）**
+**A. 页面向导（推荐，免登录、全程不用 SSH、不用重启）**
 
 ```bash
 cd /opt/stock
 npm ci && npx prisma generate && npm run build
 npm run start:prod
 # 启动日志里会打印：
-#   ========== 站点未初始化 ==========
+#   ========== 站点未完成初始化 ==========
 #   检测到 DATABASE_URL 未配置，全站请求已熔断到初始化向导
 ```
 
 此时**全站熔断**：除 `/init`、`/api/init`、静态资源与 `/healthz` 外，页面请求一律 302 跳
-`/init`，API 请求返回 503，WebSocket 升级被拒。浏览器打开 `http://<主机>:3855/init`（或
-任意地址，会自动跳过来），依次：
+`/init`，API 请求返回 503，WebSocket 升级被拒。浏览器打开 `http://<主机>:3855/init`
+（或任意地址，会自动跳过来），按四步走完：
 
-1. 写入 `DATABASE_URL`（只写 `.env`，需重启才生效）；
-2. 点「一键准备」——后台创建 `.venv`、安装 `scripts/requirements.txt`、写入 `PYTHON_BIN`，
-   页面可随时关闭，进度下次打开继续显示；
-3. 重启服务（`npm run start:prod`）。此时 `DATABASE_URL` 生效，**熔断解除**，
-   `/init` 与 `/api/init` 随即封禁（页面跳 `/login`、API 403）。
+1. **数据库连接** —— 填 MySQL 连接串 → 先测连通性，再写 `.env`、热加载到当前进程，
+   最后跑 `prisma migrate deploy` 建表（写错连接串不会污染 `.env`）；
+2. **Python 环境** —— 「一键准备」后台创建 `.venv`、安装 `scripts/requirements.txt`、
+   写入 `PYTHON_BIN` 并**热加载**（页面可随时关闭，进度下次打开继续显示）；
+3. **管理员账号** —— 填用户名 / 密码创建管理员（同时补齐权限与角色，并停用口令公开的
+   内置 `admin` / `viewer` 账号；用户名填 `admin` 时直接覆盖其口令）；
+4. **数据播种** —— 执行 RBAC / 因子目录 / 模型产物 / 股票池 / 回测 / 定时任务 / 快照
+   七个步骤（幂等，可重复点，失败步骤会给出具体错误）。
 
-> 访问控制：向导**不需要任何口令**，但只在「进程内没有 `DATABASE_URL`」时可用；
-> 初始化完成并重启后入口整体消失，之后的环境维护走
+最后点「完成初始化并进入登录页」：写入 `INIT_COMPLETED=1`、解除全站熔断、封禁 `/init`
+与 `/api/init`、补启动后台任务调度与实时行情守护进程，然后自动跳到 `/login`。
+**整个过程不需要重启服务**（配置热加载：Prisma 客户端按当前 `DATABASE_URL` 惰性创建，
+守护进程每次 spawn 时读取 `PYTHON_BIN`）。
+
+> 访问控制：向导**不需要任何口令**，在初始化完成前对所有来源开放；
+> 初始化完成后入口整体封禁（页面 302 `/login`、API 403），之后的环境维护走
 > 「管理配置 → 环境初始化」（`/admin/env`，需 `report:config` 权限）。
 >
-> ⚠️ 代价：初始化完成之前，任何能访问该端口的人都能写 `.env`、触发依赖安装。
+> ⚠️ 代价：初始化完成之前，任何能访问该端口的人都能写 `.env`、触发依赖安装、创建管理员。
 > 请在受控网络（内网 / VPN / 安全组白名单）内完成首次部署，
 > 或先手工写好 `.env` 再对外开放端口。
 
@@ -215,7 +223,8 @@ npm run setup -- --database-url "mysql://user:pass@127.0.0.1:3306/stock_platform
 - `server.ts` 启动时用 `src/lib/realtime-env-gate.ts` 只读探测解释器与关键依赖；
 - 未就绪 → 只初始化守护进程管理器（状态接口可用），不拉起进程、不连桥接，
   因此首次部署不会再看到 `[python-bridge] connect ECONNREFUSED 127.0.0.1:8765` 刷屏；
-- 就绪后**重启服务**才会自动启动（守护进程的解释器在构造时就固定了）；
+- 向导第 2 步写完 `PYTHON_BIN` 后会**通知服务端重新评估闸门**（`src/lib/runtime-env.ts`），
+  就绪即自动拉起守护进程与桥接，**无需重启服务**；
 - 「行情守护」页手动启动/重启也会被同一道闸门拦截，并给出明确原因；
 - 需要彻底关闭自动启动时设 `REALTIME_AUTOSTART=0`（页面仍可手动启动）。
 

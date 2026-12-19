@@ -376,12 +376,13 @@ powershell -ExecutionPolicy Bypass -File sync-data.ps1 user@cloud-host C:\\opt\\
 
 ## 6. 注意事项
 
-- `.env` 未随包携带，请在服务器上自行创建于应用根（至少包含 `DATABASE_URL` 与
-  `SESSION_SECRET`）；
-- 首次环境准备（`.env` / `.venv` / Python 依赖）二选一：
-  - **页面**：启动服务后打开 `http://<云端IP>:3855/init`（无需登录、无需口令），
-    依次写入 `DATABASE_URL` →「一键准备」→ 重启服务；未初始化时全站请求自动熔断到
-    该页面，初始化完成并重启后 `/init` 自动封禁；
+- `.env` 未随包携带，无需手工创建：向导会在应用根生成（至少包含 `DATABASE_URL`；
+  `SESSION_SECRET` 建议自行补一个随机值）；
+- 首次环境准备二选一：
+  - **页面（推荐）**：启动服务后打开 `http://<云端IP>:3855/init`（无需登录、无需口令），
+    按四步走完 —— 数据库连接（写 `.env` + 建表）→ Python 环境（`.venv` + 依赖 + `PYTHON_BIN`）
+    → 管理员账号 → 数据播种，最后点「完成初始化」，**全程不需要重启服务**；
+    未完成初始化时全站请求自动熔断到该页面，完成后 `/init` 自动封禁；
     ⚠️ 初始化完成前该页面不限制访问来源，请在受控网络内操作；
   - **命令行**：在应用根执行 `npm run setup`（`--check` 只做自检，`--skip-migrate` 不动数据库）。
 - 解包 / rsync **只覆盖、不删除**：上一版里被改名或删除的文件会残留在应用根目录，
@@ -390,7 +391,8 @@ powershell -ExecutionPolicy Bypass -File sync-data.ps1 user@cloud-host C:\\opt\\
 - 服务器构建建议限流（质量门禁已在本地打包前跑完，可跳过内置检查）：
   `NEXT_BUILD_CPUS=2 NEXT_BUILD_SKIP_CHECKS=1 NODE_OPTIONS=--max-old-space-size=4096 npx next build`；
 - 实时行情（守护进程 + Python 桥接）在环境就绪前**不会启动也不会连接**；
-  环境装好并重启服务后才会自动启动（`REALTIME_AUTOSTART=0` 可彻底关闭自动启动）；
+  向导第 2 步写完 `PYTHON_BIN` 后会自动重新评估并拉起，无需重启
+  （`REALTIME_AUTOSTART=0` 可彻底关闭自动启动）；
 - 初始化不会覆盖已有账号密码与已有业务数据；
 - `session` / `collectionlog` / `userwatchlist` 属运行态数据，`prediction` /
   `factoranalysisrun` / `gubaPost` 当前无种子源，这 6 类不会初始化；

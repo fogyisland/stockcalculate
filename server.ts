@@ -18,6 +18,7 @@ import { parse } from "url";
 import path from "path";
 import { fileURLToPath } from "url";
 import type { PrismaClient } from "@prisma/client";
+import type { InitStage } from "./src/lib/init-guard";
 
 // 应用根目录（== 仓库根目录）注入环境变量：`src/lib/app-paths.ts` 据此解析
 // `data/`、`scripts/`、`prisma/` 的绝对位置，与进程启动目录无关。
@@ -112,22 +113,6 @@ function handleLiveness(
 }
 
 /**
- * 未初始化时的 Prisma 占位：任何属性访问都抛错。
- *
- * 首次部署没有 `DATABASE_URL` 时不能构造真实客户端（可能直接抛错），而初始化向导
- * 本身不需要数据库。真正访问数据库的路径（如 WS 鉴权）各自有 try/catch，会返回 500。
- */
-function createUnavailablePrisma(): PrismaClient {
-  return new Proxy({} as PrismaClient, {
-    get(_target, property) {
-      throw new Error(
-        `数据库未配置（站点未初始化），无法访问 prisma.${String(property)}`,
-      );
-    },
-  });
-}
-
-/**
  * 未初始化时仍然放行的路径前缀（其余一律熔断到 `/init`）。
  *
  * - `/init`、`/api/init`：向导本身；
@@ -152,11 +137,11 @@ function requestPathname(rawUrl: string | undefined): string {
 }
 
 /**
- * 初始化熔断：
+ * 初始化熔断（逐请求读取当前阶段，因此向导走完最后一步后立刻解除）：
  *
- * - **未初始化**（进程内没有 `DATABASE_URL`）：除向导与静态资源外，页面请求 302 跳
- *   `/init`，API 请求返回 503 —— 此时数据库不可用，任何业务页面都没有意义；
- * - **已初始化**：`/init` 与 `/api/init` 直接封禁（页面跳登录、API 403）。
+ * - **未完成**（`unconfigured` / `configuring`）：除向导与静态资源外，页面请求 302 跳
+ *   `/init`，API 请求返回 503 —— 数据库不可用或还没建管理员时，业务页面没有意义；
+ * - **已完成**（`ready`）：`/init` 与 `/api/init` 直接封禁（页面跳登录、API 403）。
  *
  * 判定放在 Node 侧的 HTTP 入口，而不是中间件：中间件跑在 edge runtime，读运行期
  * 环境变量不可靠，而这里与 API 路由用的是同一个 `process.env`。
@@ -164,17 +149,18 @@ function requestPathname(rawUrl: string | undefined): string {
 function handleInitGate(
   req: IncomingMessage,
   res: ServerResponse,
-  uninitialized: boolean,
+  getStage: () => InitStage,
 ): boolean {
   const pathname = requestPathname(req.url);
+  const stage = getStage();
 
-  if (uninitialized) {
+  if (stage !== "ready") {
     if (isInitAllowedPath(pathname)) return false;
     if (pathname.startsWith("/api/")) {
       res.writeHead(503, { "Content-Type": "application/json", "Cache-Control": "no-store" });
       res.end(
         JSON.stringify({
-          error: "站点尚未初始化，请先打开 /init",
+          error: "站点尚未完成初始化，请先打开 /init",
           code: "not_initialized",
         }),
       );
@@ -205,7 +191,6 @@ function handleInitGate(
 
 async function main(): Promise<void> {
   const { default: next } = await import("next");
-  const { PrismaClient } = await import("@prisma/client");
   const { createRealtimeRuntime, isRealtimeWsPath } = await import(
     "./src/realtime-server/runtime"
   );
@@ -217,27 +202,28 @@ async function main(): Promise<void> {
   await app.prepare();
   const handleUpgrade = app.getUpgradeHandler();
 
-  // 首次部署（进程内没有 DATABASE_URL）：全站熔断到免登录向导 /init。
+  // 初始化阶段：启动时探测一次，之后逐请求读取（向导走完最后一步会热更新）。
   // 判定放在 Node 侧（中间件跑在 edge runtime，读运行期环境变量不可靠）。
-  const { isUninitialized } = await import("./src/lib/init-guard");
-  const uninitialized = isUninitialized();
-  if (uninitialized) {
+  const { getInitStage, probeInitStage } = await import("./src/lib/init-guard");
+  const bootStage = await probeInitStage();
+  if (bootStage !== "ready") {
     console.log("");
-    console.log("========== 站点未初始化 ==========");
-    console.log("检测到 DATABASE_URL 未配置，全站请求已熔断到初始化向导。");
-    console.log(`打开 http://<本机或内网地址>:${port}/init 完成初始化（无需登录）`);
+    console.log("========== 站点未完成初始化 ==========");
+    console.log(
+      bootStage === "unconfigured"
+        ? "检测到 DATABASE_URL 未配置，全站请求已熔断到初始化向导。"
+        : "数据库已连接但还没有管理员账号，全站请求已熔断到初始化向导。",
+    );
+    console.log(`打开 http://<本机或内网地址>:${port}/init 完成初始化（无需登录、无需重启）`);
     console.log("初始化完成前向导不限制访问来源，请勿把端口暴露给不可信网络。");
-    console.log("==================================");
+    console.log("======================================");
     console.log("");
   }
 
-  // 未初始化时不构造真实 PrismaClient：没有 DATABASE_URL 时它可能直接抛错，
-  // 而向导本身不需要数据库。用「任何访问都抛错」的代理占位 —— 真正用到数据库的
-  // 路径（WS 鉴权等）会被各自的 try/catch 兜住并返回 500。
-  const prisma: PrismaClient = uninitialized
-    ? createUnavailablePrisma()
-    : new PrismaClient();
-  const runtime = createRealtimeRuntime(prisma);
+  // Prisma 走惰性代理（`src/lib/prisma.ts`）：向导写入 DATABASE_URL 后自动换新连接，
+  // 因此不需要「重启才生效」；熔断状态由 `getInitStage()` 逐请求判定。
+  const { prisma, resetPrismaClient } = await import("./src/lib/prisma");
+  const runtime = createRealtimeRuntime(prisma as PrismaClient);
   const { RealtimeDaemonManager } = await import(
     "./src/lib/realtime-daemon-manager"
   );
@@ -246,14 +232,16 @@ async function main(): Promise<void> {
     isRealtimeAutostartDisabled,
     realtimeEnvHint,
   } = await import("./src/lib/realtime-env-gate");
+  const { onRuntimeEnvChanged } = await import("./src/lib/runtime-env");
   const daemonManager = RealtimeDaemonManager.getInstance();
   daemonManager.attachTelemetry(() => runtime.getTelemetry());
 
   // 实时行情的启动闸门：虚拟环境 / Python 依赖没就绪时，既不拉起守护进程，
   // 也不连接 Python 桥接 —— 避免首次部署时崩溃循环与 ECONNREFUSED 刷屏。
-  // 环境就绪后需要重启服务才会生效（守护进程的解释器在构造时就固定了）。
+  // 向导写完 PYTHON_BIN 后会通过 `onRuntimeEnvChanged` 通知这里重新评估，无需重启。
   let realtimeEnvReady = false;
-  try {
+
+  const applyRealtimeGate = async (): Promise<void> => {
     const gate = await checkRealtimeEnv();
     realtimeEnvReady = gate.ready;
     if (!gate.ready) {
@@ -262,14 +250,20 @@ async function main(): Promise<void> {
       );
       console.warn(`[realtime] ${realtimeEnvHint()}`);
       await daemonManager.ensureReady();
-    } else if (isRealtimeAutostartDisabled()) {
+      return;
+    }
+    if (isRealtimeAutostartDisabled()) {
       console.log(
         "[realtime] REALTIME_AUTOSTART 已关闭，守护进程不自动启动（可在「行情守护」页手动启动）",
       );
       await daemonManager.ensureReady();
-    } else {
-      await daemonManager.start();
+      return;
     }
+    await daemonManager.start();
+  };
+
+  try {
+    await applyRealtimeGate();
   } catch (err) {
     console.error("[realtime-daemon] manager start failed:", describeError(err));
   }
@@ -299,9 +293,20 @@ async function main(): Promise<void> {
   }, 15_000);
   bridgeSyncTimer.unref();
 
+  // 向导写入 PYTHON_BIN / 完成初始化时通知这里：重新评估实时行情闸门并同步桥接。
+  onRuntimeEnvChanged(async () => {
+    try {
+      console.log("[server] 运行期环境已变更，重新评估实时行情闸门");
+      await applyRealtimeGate();
+      await syncBridge();
+    } catch (err) {
+      console.error("[realtime] 环境变更后重新评估失败：", describeError(err));
+    }
+  });
+
   const server = createServer((req, res) => {
     if (handleLiveness(req, res)) return;
-    if (handleInitGate(req, res, uninitialized)) return;
+    if (handleInitGate(req, res, getInitStage)) return;
     if (runtime.handleHttp(req, res)) return;
     const parsedUrl = parse(req.url ?? "/", true);
     handle(req, res, parsedUrl).catch((err) => {
@@ -328,8 +333,8 @@ async function main(): Promise<void> {
   server.headersTimeout = keepAliveTimeout + 5_000;
 
   server.on("upgrade", (req, socket, head) => {
-    if (uninitialized) {
-      // 未初始化：数据库不可用，WS 鉴权必然失败，直接拒绝（避免无意义的 500）。
+    if (getInitStage() !== "ready") {
+      // 未完成初始化：数据库不可用或还没有账号，WS 鉴权必然失败，直接拒绝。
       if (!socket.destroyed) {
         socket.write("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
         socket.destroy();
@@ -381,7 +386,7 @@ async function main(): Promise<void> {
       clearInterval(bridgeSyncTimer);
       await daemonManager.shutdown();
       await runtime.close();
-      if (!uninitialized) await prisma.$disconnect();
+      await resetPrismaClient();
     } catch (err) {
       console.error("[server] shutdown cleanup failed:", describeError(err));
     }

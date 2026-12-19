@@ -185,8 +185,8 @@ export function EnvSetupPage() {
         <Alert
           type="warning"
           showIcon
-          message="需要重启服务"
-          description={`守护进程在启动时读取 PYTHON_BIN。当前进程仍使用 ${status.activePythonBin}，而 .env 已配置为 ${status.configuredPythonBin} —— 重启 Node 进程后新解释器才会生效。`}
+          message="解释器配置与当前进程不一致"
+          description={`当前进程仍使用 ${status.activePythonBin}，而 .env 已配置为 ${status.configuredPythonBin} —— 点一次「写入 PYTHON_BIN」即可热加载到当前进程（无需重启）；也可以重启 Node 进程。`}
           style={{ marginBottom: 16 }}
         />
       ) : null}
@@ -308,14 +308,15 @@ export function EnvSetupPage() {
 
       <Card title="说明">
         <Typography.Paragraph style={{ marginBottom: 8 }}>
-          1. <b>首次部署请用免登录向导 <code>/init</code></b>：它能在没有数据库的情况下写入
-          <code>DATABASE_URL</code>。本页需要登录，因此只用于登录之后的日常维护。
+          1. <b>首次部署请用免登录向导 <code>/init</code></b>：四步（数据库连接 → Python 环境 →
+          管理员账号 → 数据播种）全程页面内完成，不需要 SSH、也不需要重启服务。
+          本页需要登录，因此只用于登录之后的日常维护。
         </Typography.Paragraph>
         <Typography.Paragraph style={{ marginBottom: 8 }}>
           2. 「安装依赖」固定使用包内 <code>scripts/requirements.txt</code>，不接受自定义包名或地址。
         </Typography.Paragraph>
         <Typography.Paragraph style={{ marginBottom: 0 }}>
-          3. 写入 PYTHON_BIN 后需重启服务；也可以在服务器上直接执行{" "}
+          3. 写入 PYTHON_BIN 会同时热加载到当前进程（无需重启）；也可以在服务器上直接执行{" "}
           <code>npm run setup</code> 完成同样的准备（无需登录）。
         </Typography.Paragraph>
       </Card>

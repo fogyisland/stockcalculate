@@ -84,15 +84,43 @@ const STEP_SOURCES: Record<SeedStepId, string> = {
   snapshots: "prisma/seed-snapshots/*.json.gz",
 };
 
-const STEP_RUNNERS: Record<SeedStepId, () => Promise<SeedStepOutcome>> = {
-  rbac: seedRbac,
-  factorCatalog: seedFactorCatalog,
-  modelArtifacts: seedModelArtifacts,
-  stockUniverse: seedStockUniverse,
-  backtestRuns: seedBacktestRuns,
-  crons: seedCronJobs,
-  snapshots: seedSnapshots,
+export interface SeedRunOptions {
+  /** 是否补建内置默认账号（向导传 false，避免建出口令公开的 admin/admin）。 */
+  createDefaultUsers?: boolean;
+}
+
+const STEP_RUNNERS: Record<
+  SeedStepId,
+  (options: SeedRunOptions) => Promise<SeedStepOutcome>
+> = {
+  rbac: (options) => seedRbac(options),
+  factorCatalog: () => seedFactorCatalog(),
+  modelArtifacts: () => seedModelArtifacts(),
+  stockUniverse: () => seedStockUniverse(),
+  backtestRuns: () => seedBacktestRuns(),
+  crons: () => seedCronJobs(),
+  snapshots: () => seedSnapshots(),
 };
+
+/** 播种步骤的静态目录（不扫描磁盘，供初始化向导直接展示）。 */
+export function getSeedStepCatalog(): {
+  id: SeedStepId;
+  title: string;
+  description: string;
+  source: string;
+}[] {
+  return STEP_ORDER.map((id) => ({
+    id,
+    title: STEP_TITLES[id],
+    description: STEP_DESCRIPTIONS[id],
+    source: STEP_SOURCES[id],
+  }));
+}
+
+/** 上一次播种的结果（未执行过则为 null）。 */
+export function getLastSeedRun(): SeedRunSummary | null {
+  return runtimeState().lastRun;
+}
 
 interface TableDef {
   name: string;
@@ -377,7 +405,9 @@ export async function buildInitStatus(): Promise<InitStatusResponse> {
   };
 }
 
-export async function runInitSeed(): Promise<SeedRunSummary> {
+export async function runInitSeed(
+  options: SeedRunOptions = {},
+): Promise<SeedRunSummary> {
   const state = runtimeState();
   if (state.running) {
     throw new ConflictError("already running");
@@ -405,7 +435,7 @@ export async function runInitSeed(): Promise<SeedRunSummary> {
       const stepStart = Date.now();
       let result: SeedStepResult;
       try {
-        const outcome = await STEP_RUNNERS[id]();
+        const outcome = await STEP_RUNNERS[id](options);
         result = {
           id,
           title: meta.title,

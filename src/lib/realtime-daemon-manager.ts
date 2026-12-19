@@ -97,7 +97,6 @@ export class RealtimeDaemonManager {
   private readonly configPath: string;
   private readonly statePath: string;
   private readonly scriptPath: string;
-  private readonly pythonBin: string;
 
   private initialized = false;
   private initPromise: Promise<void> | null = null;
@@ -155,7 +154,16 @@ export class RealtimeDaemonManager {
     this.configPath = path.join(this.dataDir, "config.json");
     this.statePath = path.join(this.dataDir, "state.json");
     this.scriptPath = path.join(SCRIPTS_DIR, "realtime_daemon.py");
-    this.pythonBin = process.env.PYTHON_BIN?.trim() || "python";
+  }
+
+  /**
+   * 守护进程使用的解释器：**每次 spawn 时读取** `PYTHON_BIN`。
+   *
+   * 初始化向导写完 `.env` 后会把新值应用到当前进程（`src/lib/runtime-env.ts`），
+   * 这里不能像以前那样在构造时固定，否则必须重启服务才能生效。
+   */
+  private get pythonBin(): string {
+    return process.env.PYTHON_BIN?.trim() || "python";
   }
 
   static getInstance(): RealtimeDaemonManager {

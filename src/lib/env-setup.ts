@@ -3,6 +3,7 @@ import fs from "fs/promises";
 import path from "path";
 import { APP_ROOT, DATA_DIR, SCRIPTS_DIR } from "./app-paths";
 import { ENV_FILE_PATH, isEnvFileWritable, readEnvFile, upsertEnvVars } from "./env-file";
+import { applyPythonBinToProcess, notifyRuntimeEnvChanged } from "./runtime-env";
 import type {
   EnvAction,
   EnvCheckItem,
@@ -20,9 +21,9 @@ export type { EnvAction, EnvCheckItem, EnvCheckLevel, EnvJobState, EnvStatus };
  * 路径 —— 触发 `pip install` 等于一次代码执行，因此入口必须限死
  * `report:config` 权限，且 requirements 固定为包内 `scripts/requirements.txt`。
  *
- * 注意：`PYTHON_BIN` 由 `realtime-daemon-manager` 在**构造时**读取，写进 `.env`
- * 后必须重启 Node 进程才会生效（守护进程可单独重启，但 job-manager /
- * python-bridge 仍读旧值）。
+ * 生效时机：写进 `.env` 的 `PYTHON_BIN` 会**同时应用到当前进程**并通知订阅者
+ * （`src/lib/runtime-env.ts`），因此不需要重启服务 —— 守护进程下次 spawn 时就会
+ * 用新的解释器。
  */
 
 /** 虚拟环境目录（应用根下）。 */
@@ -217,7 +218,7 @@ async function computeEnvStatus(): Promise<EnvStatus> {
     hint: databaseUrl
       ? undefined
       : databaseUrlInFile
-        ? "若这是页面访问（需登录），请重启服务让新配置生效"
+        ? "重启服务，或在 /init 向导里重新点「连接并建表」把配置热加载到当前进程"
         : `在 ${ENV_FILE_PATH} 中写入 DATABASE_URL="mysql://<用户>:<密码>@127.0.0.1:3306/stock_platform"，或执行 npm run setup`,
   });
 
@@ -305,7 +306,7 @@ async function computeEnvStatus(): Promise<EnvStatus> {
         ? `已配置：${configuredPythonBin}`
         : `未配置，进程使用默认值 ${activePythonBin}`,
     hint: restartRequired
-      ? "重启服务后新解释器才会生效（守护进程在构造时读取该变量）"
+      ? "点击「写入 PYTHON_BIN」重新应用（会写 .env 并热加载到当前进程，无需重启）"
       : configuredPythonBin
         ? undefined
         : "点击「写入 PYTHON_BIN」把虚拟环境解释器写进 .env",
@@ -398,14 +399,23 @@ export async function writePythonBin(
     throw new Error("虚拟环境不存在，请先创建虚拟环境");
   }
   await upsertEnvVars({ PYTHON_BIN: pythonBin });
-  onLog(`[env] 已写入 PYTHON_BIN=${pythonBin}（重启服务后生效）`);
+  onLog(`[env] 已写入 PYTHON_BIN=${pythonBin}`);
+  // 同时应用到当前进程并通知订阅者（server.ts 会重新评估实时行情闸门），
+  // 因此不需要重启服务。
+  applyPythonBinToProcess(pythonBin);
+  invalidateEnvStatusCache();
+  onLog("[env] 当前进程已加载新解释器（无需重启）");
+  await notifyRuntimeEnvChanged();
 }
 
 /**
- * 校验并写入 `DATABASE_URL`。
+ * 校验并写入 `DATABASE_URL`（**只写文件，不动当前进程**）。
  *
  * 只写 `DATABASE_URL` 这一个固定键，值必须形如 `mysql://user:pass@host:port/db`。
- * 写入的是 `.env` 文件，**当前进程不会自动加载** —— 页面会提示需要重启服务。
+ *
+ * 注意：初始化向导（`/init`）走的是 `src/lib/init-database.ts` 的 `setupDatabase()`，
+ * 它会先测连通性、再写文件、再热加载到当前进程并建表；这里只保留给「只写 .env」
+ * 的旧入口，写完仍需重启或手动应用。
  */
 export async function writeDatabaseUrl(
   databaseUrl: string,
@@ -422,7 +432,7 @@ export async function writeDatabaseUrl(
   }
   await upsertEnvVars({ [DATABASE_URL_KEY]: trimmed });
   onLog(`[env] 已写入 DATABASE_URL 到 ${ENV_FILE_PATH}`);
-  onLog("[env] 请重启服务（npm run start:prod）让配置生效；重启后 /init 自动封禁");
+  onLog("[env] 该入口不会热加载配置：重启服务后生效");
 }
 
 /**
