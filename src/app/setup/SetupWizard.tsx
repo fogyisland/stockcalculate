@@ -5,7 +5,6 @@ import {
   CheckCircleOutlined,
   CloseCircleOutlined,
   ExclamationCircleOutlined,
-  KeyOutlined,
   ReloadOutlined,
   ThunderboltOutlined,
 } from "@ant-design/icons";
@@ -19,7 +18,6 @@ import type {
 } from "@/lib/env-setup-types";
 
 const POLL_INTERVAL_MS = 2000;
-const TOKEN_STORAGE_KEY = "sp_setup_token";
 
 const ACTION_LABELS: Record<EnvAction, string> = {
   databaseUrl: "写入数据库连接",
@@ -80,34 +78,20 @@ function LevelTag({ level }: { level: EnvCheckItem["level"] }) {
 export function SetupWizard() {
   const { message } = App.useApp();
   const [form] = Form.useForm<{ databaseUrl: string }>();
-  const [token, setToken] = useState("");
   const [status, setStatus] = useState<EnvStatus | null>(null);
   const [job, setJob] = useState<EnvJobState | null>(null);
   const [databaseUrlWritten, setDatabaseUrlWritten] = useState(false);
-  const [authorized, setAuthorized] = useState(false);
   const [loading, setLoading] = useState(false);
   const [starting, setStarting] = useState<EnvAction | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
   const requestSeqRef = useRef(0);
-  const tokenRef = useRef("");
-
-  useEffect(() => {
-    const saved = window.sessionStorage.getItem(TOKEN_STORAGE_KEY);
-    if (saved) {
-      tokenRef.current = saved;
-      setToken(saved);
-    }
-  }, []);
 
   const load = useCallback(async () => {
     const seq = ++requestSeqRef.current;
     try {
-      const res = await fetch("/api/setup", {
-        cache: "no-store",
-        headers: tokenRef.current ? { "x-setup-token": tokenRef.current } : undefined,
-      });
+      const res = await fetch("/api/setup", { cache: "no-store" });
       const payload = await readJson<EnvStatusResponse & { error?: string }>(res);
       if (!res.ok || !payload?.status) {
         throw new Error(readErrorText(payload, res.status, "加载环境状态"));
@@ -115,7 +99,6 @@ export function SetupWizard() {
       if (!mountedRef.current || seq !== requestSeqRef.current) return;
       setStatus(payload.status);
       setJob(payload.job);
-      setAuthorized(payload.setup.authorized);
       setDatabaseUrlWritten(payload.setup.databaseUrlWritten);
       setError(null);
     } catch (err) {
@@ -144,27 +127,13 @@ export function SetupWizard() {
     };
   }, [load]);
 
-  const applyToken = useCallback(() => {
-    const trimmed = token.trim();
-    tokenRef.current = trimmed;
-    if (trimmed) {
-      window.sessionStorage.setItem(TOKEN_STORAGE_KEY, trimmed);
-    } else {
-      window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-    }
-    void load();
-  }, [load, token]);
-
   const start = useCallback(
     async (action: EnvAction, databaseUrl?: string) => {
       setStarting(action);
       try {
         const res = await fetch("/api/setup", {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...(tokenRef.current ? { "x-setup-token": tokenRef.current } : {}),
-          },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify(databaseUrl ? { action, databaseUrl } : { action }),
         });
         const payload = await readJson<{ job?: EnvJobState; error?: string }>(res);
@@ -191,7 +160,8 @@ export function SetupWizard() {
   const running = job?.running ?? false;
   const hasDatabaseUrl = status?.items.find((item) => item.id === "databaseUrl")?.level === "ok";
 
-  const stepIndex = !databaseUrlWritten && !hasDatabaseUrl ? 0 : databaseUrlWritten && !status?.ready ? 1 : 2;
+  const stepIndex =
+    !databaseUrlWritten && !hasDatabaseUrl ? 0 : databaseUrlWritten && !status?.ready ? 1 : 2;
 
   return (
     <div style={{ padding: 24, maxWidth: 960, margin: "0 auto" }}>
@@ -203,48 +173,6 @@ export function SetupWizard() {
         页面可以随时关闭。配置完成后重启服务即可进入正常模式（此时本页面自动关闭）。
       </Typography.Paragraph>
 
-      <Card
-        size="small"
-        title={
-          <Space>
-            <KeyOutlined />
-            一次性口令
-          </Space>
-        }
-        style={{ marginBottom: 16 }}
-      >
-        <Alert
-          type="info"
-          showIcon
-          style={{ marginBottom: 12 }}
-          message="口令在服务端启动日志里"
-          description={
-            <span>
-              用 SSH 或面板日志查看启动输出，复制 <code>一次性口令：xxxxxxxx</code> 一行。
-              口令只在本机磁盘与控制台可见，不会被任何页面读取。
-            </span>
-          }
-        />
-        <Space.Compact style={{ width: "100%" }}>
-          <Input.Password
-            value={token}
-            onChange={(event) => setToken(event.target.value)}
-            placeholder="粘贴服务端打印的一次性口令"
-            onPressEnter={applyToken}
-          />
-          <Button type="primary" onClick={applyToken}>
-            验证
-          </Button>
-        </Space.Compact>
-        <div style={{ marginTop: 8 }}>
-          {authorized ? (
-            <Tag color="success">口令已验证</Tag>
-          ) : (
-            <Tag color="default">未验证（验证后才能执行任何操作）</Tag>
-          )}
-        </div>
-      </Card>
-
       {error ? (
         <Alert type="error" showIcon message="加载失败" description={error} style={{ marginBottom: 16 }} />
       ) : null}
@@ -253,11 +181,7 @@ export function SetupWizard() {
         <Steps
           size="small"
           current={stepIndex}
-          items={[
-            { title: "数据库连接" },
-            { title: "Python 环境" },
-            { title: "重启并登录" },
-          ]}
+          items={[{ title: "数据库连接" }, { title: "Python 环境" }, { title: "重启并登录" }]}
         />
       </Card>
 
@@ -286,11 +210,11 @@ export function SetupWizard() {
                 { required: true, message: "请输入连接串" },
                 { pattern: /^mysql:\/\/.+/i, message: "必须以 mysql:// 开头" },
               ]}
-              extra='示例：mysql://stock:你的密码@127.0.0.1:3306/stock_platform（库需已创建）'
+              extra="示例：mysql://stock:你的密码@127.0.0.1:3306/stock_platform（库需已创建）"
             >
               <Input placeholder="mysql://<用户>:<密码>@127.0.0.1:3306/<库名>" />
             </Form.Item>
-            <Button type="primary" htmlType="submit" loading={starting === "databaseUrl"} disabled={!authorized || running}>
+            <Button type="primary" htmlType="submit" loading={starting === "databaseUrl"} disabled={running}>
               写入 .env
             </Button>
           </Form>
@@ -303,20 +227,20 @@ export function SetupWizard() {
             type="primary"
             icon={<ThunderboltOutlined />}
             loading={starting === "all"}
-            disabled={!authorized || running}
+            disabled={running}
             onClick={() => void start("all")}
           >
             一键准备
           </Button>
-          <Button loading={starting === "venv"} disabled={!authorized || running} onClick={() => void start("venv")}>
+          <Button loading={starting === "venv"} disabled={running} onClick={() => void start("venv")}>
             创建虚拟环境
           </Button>
-          <Button loading={starting === "pip"} disabled={!authorized || running} onClick={() => void start("pip")}>
+          <Button loading={starting === "pip"} disabled={running} onClick={() => void start("pip")}>
             安装依赖
           </Button>
           <Button
             loading={starting === "writePythonBin"}
-            disabled={!authorized || running}
+            disabled={running}
             onClick={() => void start("writePythonBin")}
           >
             写入 PYTHON_BIN
@@ -406,8 +330,12 @@ export function SetupWizard() {
         <Typography.Paragraph style={{ marginBottom: 8 }}>
           2. 「安装依赖」固定使用包内 <code>scripts/requirements.txt</code>，不接受自定义包名或地址。
         </Typography.Paragraph>
-        <Typography.Paragraph style={{ marginBottom: 0 }}>
-          3. 不想用页面？可以在服务器上直接执行 <code>npm run setup</code>，效果相同且无需口令。
+        <Typography.Paragraph style={{ marginBottom: 8 }}>
+          3. 不想用页面？可以在服务器上直接执行 <code>npm run setup</code>，效果相同。
+        </Typography.Paragraph>
+        <Typography.Paragraph type="warning" style={{ marginBottom: 0 }}>
+          4. 配置完成前本页不限制访问来源：任何能访问本端口的人都能写 .env、触发依赖安装。
+          请在受控网络内完成首次部署，或先写好 .env 再对外开放端口。
         </Typography.Paragraph>
       </Card>
     </div>

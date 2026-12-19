@@ -141,18 +141,18 @@ async function main(): Promise<void> {
   await app.prepare();
   const handleUpgrade = app.getUpgradeHandler();
 
-  // 首次部署（进程内没有 DATABASE_URL）：在**启动时**生成并打印一次性口令，
-  // 而不是等第一个请求触发 —— 避免攻击者抢先拿到写 .env / 装依赖的能力。
-  const { ensureSetupToken, isSetupMode } = await import(
-    "./src/lib/setup-guard"
-  );
+  // 首次部署（进程内没有 DATABASE_URL）：进入 setup 模式，开放免登录向导 /setup。
+  // 判定放在 Node 侧（中间件跑在 edge runtime，读运行期环境变量不可靠）。
+  const { isSetupMode } = await import("./src/lib/setup-guard");
   const setupMode = isSetupMode();
   if (setupMode) {
-    try {
-      await ensureSetupToken();
-    } catch (err) {
-      console.error("[setup] 生成一次性口令失败:", describeError(err));
-    }
+    console.log("");
+    console.log("========== 首次部署 setup 模式 ==========");
+    console.log("检测到 DATABASE_URL 未配置，初始化向导已开启。");
+    console.log(`打开 http://<本机或内网地址>:${port}/setup 完成初始化（无需登录）`);
+    console.log("配置完成前该页面不限制访问来源，请勿把端口暴露给不可信网络。");
+    console.log("========================================");
+    console.log("");
   }
 
   // setup 模式下不构造真实 PrismaClient：没有 DATABASE_URL 时它可能直接抛错，

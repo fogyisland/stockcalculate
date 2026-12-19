@@ -105,7 +105,6 @@ RSYNC_EXCLUDES=(
   --exclude '/.next-*/'
   --exclude '/.env'
   --exclude '/.env.local'
-  --exclude '/.setup-token'
   --exclude '/.venv/'
   --exclude '/.eslintcache'
   --exclude '/tsconfig.tsbuildinfo'
@@ -165,8 +164,8 @@ DO_RESTART="$5"
 cd "$ROOT"
 
 # 首次部署没有 .env 是**允许**的：此时跳过数据库迁移与播种，照常构建并启动，
-# 服务会以 setup 模式运行（启动日志打印一次性口令），由 /setup 向导或
-# `npm run setup` 补齐 DATABASE_URL / .venv / Python 依赖后再重启。
+# 服务会以 setup 模式运行（免登录向导 /setup），由向导或 `npm run setup`
+# 补齐 DATABASE_URL / .venv / Python 依赖后再重启。
 NO_DB=0
 if [ ! -f .env ] || ! grep -q '^[[:space:]]*DATABASE_URL=' .env; then
   NO_DB=1

@@ -59,8 +59,6 @@ export interface SetupModeInfo {
   enabled: boolean;
   /** `.env` 里是否已写入 DATABASE_URL（写好后需重启才生效）。 */
   databaseUrlWritten: boolean;
-  /** 当前请求是否已通过 token 校验。 */
-  authorized: boolean;
 }
 
 export interface EnvStatusResponse {

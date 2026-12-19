@@ -309,8 +309,7 @@ export function EnvSetupPage() {
       <Card title="说明">
         <Typography.Paragraph style={{ marginBottom: 8 }}>
           1. <b>首次部署请用免登录向导 <code>/setup</code></b>：它能在没有数据库的情况下写入
-          <code>DATABASE_URL</code>（需要服务端启动日志里打印的一次性口令）。本页需要登录，
-          因此只用于登录之后的日常维护。
+          <code>DATABASE_URL</code>。本页需要登录，因此只用于登录之后的日常维护。
         </Typography.Paragraph>
         <Typography.Paragraph style={{ marginBottom: 8 }}>
           2. 「安装依赖」固定使用包内 <code>scripts/requirements.txt</code>，不接受自定义包名或地址。

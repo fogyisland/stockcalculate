@@ -163,7 +163,7 @@ npm run start:prod                        # tsx server.ts --prod --port 3855（�
 
 ### 3.4 首次环境初始化（`.env` / 虚拟环境 / Python 依赖）
 
-部署包**不携带** `.env`、`.venv`、`.setup-token`，这三样必须在服务器上生成。
+部署包**不携带** `.env` 与 `.venv`，这两样必须在服务器上生成。
 提供两条等价路径，共用同一套实现（`src/lib/env-setup.ts`）：
 
 **A. 页面向导（推荐，免登录）**
@@ -174,11 +174,10 @@ npm ci && npx prisma generate && npm run build
 npm run start:prod
 # 启动日志里会打印：
 #   ========== 首次部署 setup 模式 ==========
-#   打开 http://<主机>:3855/setup
-#   一次性口令：<48 位十六进制>
+#   打开 http://<主机>:3855/setup 完成初始化（无需登录）
 ```
 
-浏览器打开 `http://<主机>:3855/setup`，粘贴口令后依次：
+浏览器打开 `http://<主机>:3855/setup`，依次：
 
 1. 写入 `DATABASE_URL`（只写 `.env`，需重启才生效）；
 2. 点「一键准备」——后台创建 `.venv`、安装 `scripts/requirements.txt`、写入 `PYTHON_BIN`，
@@ -186,12 +185,15 @@ npm run start:prod
 3. 重启服务（`npm run start:prod`）。此时 `DATABASE_URL` 生效，**setup 模式自动关闭**，
    `/setup` 与 `/api/setup` 不再可访问。
 
-> 安全边界：向导免登录但必须持有一次性口令；口令在**服务启动时**生成并打印，
-> 同时以 0600 写入应用根 `.setup-token`（不入 git、不进部署包）。
-> 一旦 `DATABASE_URL` 生效并重启，向导入口整体消失 —— 之后的环境维护走
+> 访问控制：向导**不需要任何口令**，但只在「进程内没有 `DATABASE_URL`」时可用；
+> 配置生效并重启后向导入口整体消失，之后的环境维护走
 > 「管理配置 → 环境初始化」（`/admin/env`，需 `report:config` 权限）。
+>
+> ⚠️ 代价：配置完成之前，任何能访问该端口的人都能写 `.env`、触发依赖安装。
+> 请在受控网络（内网 / VPN / 安全组白名单）内完成首次部署，
+> 或先手工写好 `.env` 再对外开放端口。
 
-**B. 命令行（无需口令，SSH 即可）**
+**B. 命令行（SSH 即可）**
 
 ```bash
 cd /opt/stock
