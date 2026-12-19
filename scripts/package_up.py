@@ -384,6 +384,11 @@ powershell -ExecutionPolicy Bypass -File sync-data.ps1 user@cloud-host C:\\opt\\
     该页面，初始化完成并重启后 `/init` 自动封禁；
     ⚠️ 初始化完成前该页面不限制访问来源，请在受控网络内操作；
   - **命令行**：在应用根执行 `npm run setup`（`--check` 只做自检，`--skip-migrate` 不动数据库）。
+- 解包 / rsync **只覆盖、不删除**：上一版里被改名或删除的文件会残留在应用根目录，
+  被 `next build` 当成有效路由一起编译而报错（并白烧 CPU）。解包后请执行一次：
+  `bash scripts/prune_stale.sh`（`--check` 只列出不删除）；`scripts/deploy_up.sh` 已自动做这一步；
+- 服务器构建建议限流（质量门禁已在本地打包前跑完，可跳过内置检查）：
+  `NEXT_BUILD_CPUS=2 NEXT_BUILD_SKIP_CHECKS=1 NODE_OPTIONS=--max-old-space-size=4096 npx next build`；
 - 实时行情（守护进程 + Python 桥接）在环境就绪前**不会启动也不会连接**；
   环境装好并重启服务后才会自动启动（`REALTIME_AUTOSTART=0` 可彻底关闭自动启动）；
 - 初始化不会覆盖已有账号密码与已有业务数据；

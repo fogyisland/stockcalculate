@@ -231,10 +231,19 @@ Type error: Property 'setup' does not exist on type 'EnvStatusResponse ...'
 
 处理方式：
 
-- 用 `scripts/deploy_up.sh` 部署时，脚本会依据包内 `MANIFEST.txt` 对
-  `src/`、`scripts/`、`prisma/`、`public/` 做差集清理（只删残留，绝不碰
-  `.env` / `.venv` / `node_modules` / `data`），并在构建前清掉 `.next`；
-- 手工解包时，请先删掉旧目录再解包，或至少执行：
+- 解包后执行一次包内脚本（在应用根目录），它依据 `MANIFEST.txt` 对
+  `src/`、`scripts/`、`prisma/`、`public/` 做差集清理，只删残留，绝不碰
+  `.env` / `.venv` / `node_modules` / `data`：
+
+  ```bash
+  cd /www/stock
+  bash scripts/prune_stale.sh --check   # 先看要删什么
+  bash scripts/prune_stale.sh           # 确认后执行删除
+  rm -rf .next                          # 旧构建产物一并清掉
+  ```
+
+- 用 `scripts/deploy_up.sh` 部署时脚本会自动做这一步；
+- 手工解包也可以先删旧目录再解包：
 
   ```bash
   cd /www/stock
