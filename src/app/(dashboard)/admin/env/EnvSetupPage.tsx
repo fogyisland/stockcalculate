@@ -308,7 +308,7 @@ export function EnvSetupPage() {
 
       <Card title="说明">
         <Typography.Paragraph style={{ marginBottom: 8 }}>
-          1. <b>首次部署请用免登录向导 <code>/setup</code></b>：它能在没有数据库的情况下写入
+          1. <b>首次部署请用免登录向导 <code>/init</code></b>：它能在没有数据库的情况下写入
           <code>DATABASE_URL</code>。本页需要登录，因此只用于登录之后的日常维护。
         </Typography.Paragraph>
         <Typography.Paragraph style={{ marginBottom: 8 }}>

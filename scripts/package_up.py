@@ -56,7 +56,7 @@ APP_EXCLUDE_TOP_DIRS = {
     "Up",         # 部署包自身（必须排除，否则递归拷贝）
     ".git",
     ".localdb",   # 本地 MySQL 实例
-    ".venv",      # 本地 Python 虚拟环境（服务器上由 /setup 或 npm run setup 重建）
+    ".venv",      # 本地 Python 虚拟环境（服务器上由 /init 或 npm run setup 重建）
     ".superpowers",
     ".claude",
 }
@@ -379,9 +379,10 @@ powershell -ExecutionPolicy Bypass -File sync-data.ps1 user@cloud-host C:\\opt\\
 - `.env` 未随包携带，请在服务器上自行创建于应用根（至少包含 `DATABASE_URL` 与
   `SESSION_SECRET`）；
 - 首次环境准备（`.env` / `.venv` / Python 依赖）二选一：
-  - **页面**：启动服务后打开 `http://<云端IP>:3855/setup`（无需登录、无需口令），
-    依次写入 `DATABASE_URL` →「一键准备」→ 重启服务（重启后向导自动关闭）；
-    ⚠️ 配置完成前该页面不限制访问来源，请在受控网络内操作；
+  - **页面**：启动服务后打开 `http://<云端IP>:3855/init`（无需登录、无需口令），
+    依次写入 `DATABASE_URL` →「一键准备」→ 重启服务；未初始化时全站请求自动熔断到
+    该页面，初始化完成并重启后 `/init` 自动封禁；
+    ⚠️ 初始化完成前该页面不限制访问来源，请在受控网络内操作；
   - **命令行**：在应用根执行 `npm run setup`（`--check` 只做自检，`--skip-migrate` 不动数据库）。
 - 实时行情（守护进程 + Python 桥接）在环境就绪前**不会启动也不会连接**；
   环境装好并重启服务后才会自动启动（`REALTIME_AUTOSTART=0` 可彻底关闭自动启动）；

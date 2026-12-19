@@ -76,7 +76,7 @@ export async function checkRealtimeEnv(): Promise<RealtimeEnvGate> {
 /** 未就绪时统一给运维的修复指引。 */
 export function realtimeEnvHint(): string {
   return (
-    "请先完成环境初始化（页面 /setup，或服务器上执行 npm run setup），" +
+    "请先完成初始化（页面 /init，或服务器上执行 npm run setup），" +
     "写入 PYTHON_BIN 后重启服务，再启动实时行情。"
   );
 }

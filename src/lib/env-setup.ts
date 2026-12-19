@@ -422,7 +422,7 @@ export async function writeDatabaseUrl(
   }
   await upsertEnvVars({ [DATABASE_URL_KEY]: trimmed });
   onLog(`[env] 已写入 DATABASE_URL 到 ${ENV_FILE_PATH}`);
-  onLog("[env] 请重启服务（npm run start:prod）让配置生效；重启后 setup 模式自动关闭");
+  onLog("[env] 请重启服务（npm run start:prod）让配置生效；重启后 /init 自动封禁");
 }
 
 /**
@@ -451,7 +451,7 @@ export function startEnvJob(action: EnvAction, databaseUrl?: string): boolean {
     try {
       pushLog(`[job] 开始：${action}`);
       if (action === "databaseUrl") {
-        // 只在 setup 模式下、token 校验通过后才会走到这里（见 /api/setup）。
+        // 只在未初始化时才会走到这里（见 /api/init）。
         await writeDatabaseUrl(databaseUrl as string, pushLog);
       }
       if (action === "venv" || action === "all") {

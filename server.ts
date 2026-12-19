@@ -112,19 +112,95 @@ function handleLiveness(
 }
 
 /**
- * setup 模式下的 Prisma 占位：任何属性访问都抛错。
+ * 未初始化时的 Prisma 占位：任何属性访问都抛错。
  *
- * 首次部署没有 `DATABASE_URL` 时不能构造真实客户端（可能直接抛错），而向导本身
- * 不需要数据库。真正访问数据库的路径（如 WS 鉴权）各自有 try/catch，会返回 500。
+ * 首次部署没有 `DATABASE_URL` 时不能构造真实客户端（可能直接抛错），而初始化向导
+ * 本身不需要数据库。真正访问数据库的路径（如 WS 鉴权）各自有 try/catch，会返回 500。
  */
 function createUnavailablePrisma(): PrismaClient {
   return new Proxy({} as PrismaClient, {
     get(_target, property) {
       throw new Error(
-        `数据库未配置（setup 模式），无法访问 prisma.${String(property)}`,
+        `数据库未配置（站点未初始化），无法访问 prisma.${String(property)}`,
       );
     },
   });
+}
+
+/**
+ * 未初始化时仍然放行的路径前缀（其余一律熔断到 `/init`）。
+ *
+ * - `/init`、`/api/init`：向导本身；
+ * - `/_next`、`/__next`、`/favicon`：Next 静态资源与 dev HMR；
+ * - `/healthz`：进程存活探针，由 `handleLiveness` 先行处理。
+ */
+const INIT_ALLOWED_PREFIXES = ["/init", "/api/init", "/_next", "/__next", "/favicon"];
+
+/** 前缀是否命中：`/init` 命中 `/init`、`/init/...`，但不命中 `/admin/init`。 */
+function matchesPrefix(pathname: string, prefix: string): boolean {
+  return pathname === prefix || pathname.startsWith(`${prefix}/`);
+}
+
+function isInitAllowedPath(pathname: string): boolean {
+  return INIT_ALLOWED_PREFIXES.some((prefix) => matchesPrefix(pathname, prefix));
+}
+
+function requestPathname(rawUrl: string | undefined): string {
+  const raw = rawUrl ?? "/";
+  const queryIndex = raw.indexOf("?");
+  return queryIndex >= 0 ? raw.slice(0, queryIndex) : raw;
+}
+
+/**
+ * 初始化熔断：
+ *
+ * - **未初始化**（进程内没有 `DATABASE_URL`）：除向导与静态资源外，页面请求 302 跳
+ *   `/init`，API 请求返回 503 —— 此时数据库不可用，任何业务页面都没有意义；
+ * - **已初始化**：`/init` 与 `/api/init` 直接封禁（页面跳登录、API 403）。
+ *
+ * 判定放在 Node 侧的 HTTP 入口，而不是中间件：中间件跑在 edge runtime，读运行期
+ * 环境变量不可靠，而这里与 API 路由用的是同一个 `process.env`。
+ */
+function handleInitGate(
+  req: IncomingMessage,
+  res: ServerResponse,
+  uninitialized: boolean,
+): boolean {
+  const pathname = requestPathname(req.url);
+
+  if (uninitialized) {
+    if (isInitAllowedPath(pathname)) return false;
+    if (pathname.startsWith("/api/")) {
+      res.writeHead(503, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      res.end(
+        JSON.stringify({
+          error: "站点尚未初始化，请先打开 /init",
+          code: "not_initialized",
+        }),
+      );
+      return true;
+    }
+    res.writeHead(302, { Location: "/init", "Cache-Control": "no-store" });
+    res.end();
+    return true;
+  }
+
+  if (pathname === "/init" || pathname.startsWith("/init/")) {
+    res.writeHead(302, { Location: "/login", "Cache-Control": "no-store" });
+    res.end();
+    return true;
+  }
+  if (pathname === "/api/init" || pathname.startsWith("/api/init/")) {
+    res.writeHead(403, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(
+      JSON.stringify({
+        error: "站点已完成初始化，/init 已封禁",
+        code: "forbidden",
+      }),
+    );
+    return true;
+  }
+  return false;
 }
 
 async function main(): Promise<void> {
@@ -141,24 +217,24 @@ async function main(): Promise<void> {
   await app.prepare();
   const handleUpgrade = app.getUpgradeHandler();
 
-  // 首次部署（进程内没有 DATABASE_URL）：进入 setup 模式，开放免登录向导 /setup。
+  // 首次部署（进程内没有 DATABASE_URL）：全站熔断到免登录向导 /init。
   // 判定放在 Node 侧（中间件跑在 edge runtime，读运行期环境变量不可靠）。
-  const { isSetupMode } = await import("./src/lib/setup-guard");
-  const setupMode = isSetupMode();
-  if (setupMode) {
+  const { isUninitialized } = await import("./src/lib/init-guard");
+  const uninitialized = isUninitialized();
+  if (uninitialized) {
     console.log("");
-    console.log("========== 首次部署 setup 模式 ==========");
-    console.log("检测到 DATABASE_URL 未配置，初始化向导已开启。");
-    console.log(`打开 http://<本机或内网地址>:${port}/setup 完成初始化（无需登录）`);
-    console.log("配置完成前该页面不限制访问来源，请勿把端口暴露给不可信网络。");
-    console.log("========================================");
+    console.log("========== 站点未初始化 ==========");
+    console.log("检测到 DATABASE_URL 未配置，全站请求已熔断到初始化向导。");
+    console.log(`打开 http://<本机或内网地址>:${port}/init 完成初始化（无需登录）`);
+    console.log("初始化完成前向导不限制访问来源，请勿把端口暴露给不可信网络。");
+    console.log("==================================");
     console.log("");
   }
 
-  // setup 模式下不构造真实 PrismaClient：没有 DATABASE_URL 时它可能直接抛错，
+  // 未初始化时不构造真实 PrismaClient：没有 DATABASE_URL 时它可能直接抛错，
   // 而向导本身不需要数据库。用「任何访问都抛错」的代理占位 —— 真正用到数据库的
   // 路径（WS 鉴权等）会被各自的 try/catch 兜住并返回 500。
-  const prisma: PrismaClient = setupMode
+  const prisma: PrismaClient = uninitialized
     ? createUnavailablePrisma()
     : new PrismaClient();
   const runtime = createRealtimeRuntime(prisma);
@@ -225,6 +301,7 @@ async function main(): Promise<void> {
 
   const server = createServer((req, res) => {
     if (handleLiveness(req, res)) return;
+    if (handleInitGate(req, res, uninitialized)) return;
     if (runtime.handleHttp(req, res)) return;
     const parsedUrl = parse(req.url ?? "/", true);
     handle(req, res, parsedUrl).catch((err) => {
@@ -251,6 +328,14 @@ async function main(): Promise<void> {
   server.headersTimeout = keepAliveTimeout + 5_000;
 
   server.on("upgrade", (req, socket, head) => {
+    if (uninitialized) {
+      // 未初始化：数据库不可用，WS 鉴权必然失败，直接拒绝（避免无意义的 500）。
+      if (!socket.destroyed) {
+        socket.write("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+        socket.destroy();
+      }
+      return;
+    }
     if (isRealtimeWsPath(req.url)) {
       runtime.handleUpgrade(req, socket, head).catch((err) => {
         console.error("[realtime] upgrade failed:", describeError(err));
@@ -296,7 +381,7 @@ async function main(): Promise<void> {
       clearInterval(bridgeSyncTimer);
       await daemonManager.shutdown();
       await runtime.close();
-      if (!setupMode) await prisma.$disconnect();
+      if (!uninitialized) await prisma.$disconnect();
     } catch (err) {
       console.error("[server] shutdown cleanup failed:", describeError(err));
     }

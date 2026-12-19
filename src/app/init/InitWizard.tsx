@@ -31,7 +31,7 @@ async function readJson<T>(res: Response): Promise<T | null> {
   try {
     return (await res.json()) as T;
   } catch (err) {
-    console.warn("[setup] API returned non-JSON response:", err);
+    console.warn("[init] API returned non-JSON response:", err);
     return null;
   }
 }
@@ -75,7 +75,7 @@ function LevelTag({ level }: { level: EnvCheckItem["level"] }) {
   );
 }
 
-export function SetupWizard() {
+export function InitWizard() {
   const { message } = App.useApp();
   const [form] = Form.useForm<{ databaseUrl: string }>();
   const [status, setStatus] = useState<EnvStatus | null>(null);
@@ -91,7 +91,7 @@ export function SetupWizard() {
   const load = useCallback(async () => {
     const seq = ++requestSeqRef.current;
     try {
-      const res = await fetch("/api/setup", { cache: "no-store" });
+      const res = await fetch("/api/init", { cache: "no-store" });
       const payload = await readJson<EnvStatusResponse & { error?: string }>(res);
       if (!res.ok || !payload?.status) {
         throw new Error(readErrorText(payload, res.status, "加载环境状态"));
@@ -99,10 +99,10 @@ export function SetupWizard() {
       if (!mountedRef.current || seq !== requestSeqRef.current) return;
       setStatus(payload.status);
       setJob(payload.job);
-      setDatabaseUrlWritten(payload.setup.databaseUrlWritten);
+      setDatabaseUrlWritten(payload.init.databaseUrlWritten);
       setError(null);
     } catch (err) {
-      console.error("[setup] load failed:", err);
+      console.error("[init] load failed:", err);
       if (mountedRef.current && seq === requestSeqRef.current) {
         setError(err instanceof Error ? err.message : "加载环境状态失败");
       }
@@ -131,7 +131,7 @@ export function SetupWizard() {
     async (action: EnvAction, databaseUrl?: string) => {
       setStarting(action);
       try {
-        const res = await fetch("/api/setup", {
+        const res = await fetch("/api/init", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(databaseUrl ? { action, databaseUrl } : { action }),
@@ -146,7 +146,7 @@ export function SetupWizard() {
         }
         void load();
       } catch (err) {
-        console.error("[setup] start failed:", err);
+        console.error("[init] start failed:", err);
         if (mountedRef.current) {
           message.error(err instanceof Error ? err.message : "启动任务失败");
         }
@@ -166,11 +166,12 @@ export function SetupWizard() {
   return (
     <div style={{ padding: 24, maxWidth: 960, margin: "0 auto" }}>
       <Typography.Title level={3} style={{ marginTop: 0 }}>
-        首次部署向导
+        站点初始化向导
       </Typography.Title>
       <Typography.Paragraph type="secondary">
-        当前服务尚未配置数据库，因此无法登录 —— 请在这里完成初始化。所有耗时操作都在后台执行，
-        页面可以随时关闭。配置完成后重启服务即可进入正常模式（此时本页面自动关闭）。
+        当前服务尚未配置数据库，因此无法登录 —— 全站请求已熔断到本页面，请在这里完成初始化。
+        所有耗时操作都在后台执行，页面可以随时关闭。配置完成后重启服务即可进入正常模式
+        （此时 <code>/init</code> 自动封禁）。
       </Typography.Paragraph>
 
       {error ? (
@@ -199,7 +200,7 @@ export function SetupWizard() {
             type="success"
             showIcon
             message="DATABASE_URL 已写入 .env"
-            description="请重启服务（npm run start:prod）让它生效。重启后本页面自动关闭，用 admin/admin 登录（首次需先执行 npm run seed:if-empty）。"
+            description="请重启服务（npm run start:prod）让它生效。重启后 /init 自动封禁，用 admin/admin 登录（首次需先执行 npm run seed:if-empty）。"
           />
         ) : (
           <Form form={form} layout="vertical" onFinish={(values) => void start("databaseUrl", values.databaseUrl)}>
@@ -324,7 +325,8 @@ export function SetupWizard() {
 
       <Card title="说明">
         <Typography.Paragraph style={{ marginBottom: 8 }}>
-          1. 本向导只在「进程内没有 DATABASE_URL」时可用；配置生效并重启后自动关闭，
+          1. 本向导只在「进程内没有 DATABASE_URL」时可用；未初始化时全站请求都会熔断到这里。
+          配置生效并重启后 <code>/init</code> 与 <code>/api/init</code> 自动封禁，
           后续环境维护请用「管理配置 → 环境初始化」（需登录）。
         </Typography.Paragraph>
         <Typography.Paragraph style={{ marginBottom: 8 }}>
@@ -334,7 +336,7 @@ export function SetupWizard() {
           3. 不想用页面？可以在服务器上直接执行 <code>npm run setup</code>，效果相同。
         </Typography.Paragraph>
         <Typography.Paragraph type="warning" style={{ marginBottom: 0 }}>
-          4. 配置完成前本页不限制访问来源：任何能访问本端口的人都能写 .env、触发依赖安装。
+          4. 初始化完成前本页不限制访问来源：任何能访问本端口的人都能写 .env、触发依赖安装。
           请在受控网络内完成首次部署，或先写好 .env 再对外开放端口。
         </Typography.Paragraph>
       </Card>

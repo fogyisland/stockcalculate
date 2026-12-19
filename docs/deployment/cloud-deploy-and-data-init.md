@@ -173,23 +173,25 @@ cd /opt/stock
 npm ci && npx prisma generate && npm run build
 npm run start:prod
 # 启动日志里会打印：
-#   ========== 首次部署 setup 模式 ==========
-#   打开 http://<主机>:3855/setup 完成初始化（无需登录）
+#   ========== 站点未初始化 ==========
+#   检测到 DATABASE_URL 未配置，全站请求已熔断到初始化向导
 ```
 
-浏览器打开 `http://<主机>:3855/setup`，依次：
+此时**全站熔断**：除 `/init`、`/api/init`、静态资源与 `/healthz` 外，页面请求一律 302 跳
+`/init`，API 请求返回 503，WebSocket 升级被拒。浏览器打开 `http://<主机>:3855/init`（或
+任意地址，会自动跳过来），依次：
 
 1. 写入 `DATABASE_URL`（只写 `.env`，需重启才生效）；
 2. 点「一键准备」——后台创建 `.venv`、安装 `scripts/requirements.txt`、写入 `PYTHON_BIN`，
    页面可随时关闭，进度下次打开继续显示；
-3. 重启服务（`npm run start:prod`）。此时 `DATABASE_URL` 生效，**setup 模式自动关闭**，
-   `/setup` 与 `/api/setup` 不再可访问。
+3. 重启服务（`npm run start:prod`）。此时 `DATABASE_URL` 生效，**熔断解除**，
+   `/init` 与 `/api/init` 随即封禁（页面跳 `/login`、API 403）。
 
 > 访问控制：向导**不需要任何口令**，但只在「进程内没有 `DATABASE_URL`」时可用；
-> 配置生效并重启后向导入口整体消失，之后的环境维护走
+> 初始化完成并重启后入口整体消失，之后的环境维护走
 > 「管理配置 → 环境初始化」（`/admin/env`，需 `report:config` 权限）。
 >
-> ⚠️ 代价：配置完成之前，任何能访问该端口的人都能写 `.env`、触发依赖安装。
+> ⚠️ 代价：初始化完成之前，任何能访问该端口的人都能写 `.env`、触发依赖安装。
 > 请在受控网络（内网 / VPN / 安全组白名单）内完成首次部署，
 > 或先手工写好 `.env` 再对外开放端口。
 

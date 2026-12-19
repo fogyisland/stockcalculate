@@ -2,28 +2,29 @@ import { NextRequest, NextResponse } from "next/server";
 import { apiHandler, BadRequestError, ConflictError, ForbiddenError } from "@/lib/api-error";
 import { buildEnvStatus, getEnvJobState, startEnvJob } from "@/lib/env-setup";
 import type { EnvAction } from "@/lib/env-setup-types";
-import { isDatabaseUrlWritten, isSetupMode } from "@/lib/setup-guard";
+import { isDatabaseUrlWritten, isUninitialized } from "@/lib/init-guard";
 
 export const runtime = "nodejs";
 
 /**
- * 首次部署向导 API（免登录，仅在 setup 模式下可用）。
+ * 初始化向导 API（免登录，仅在未初始化时可用）。
  *
- *   GET  → 自检结果 + 任务状态 + setup 模式信息
+ *   GET  → 自检结果 + 任务状态 + 初始化状态
  *   POST → 启动一个固定动作（venv / pip / writePythonBin / all / databaseUrl）
  *
  * 动作是固定枚举，依赖清单固定为包内 `scripts/requirements.txt`，不接受任何
  * 用户输入的包名、URL 或路径。`databaseUrl` 只写入 `DATABASE_URL` 这一个键。
  *
- * 访问控制：进程内没有 `DATABASE_URL` 时本路由可用；配置生效并重启后返回 403。
- * setup 模式期间**不限制来源** —— 部署时请确保端口只在受控网络内可达。
+ * 访问控制：进程内没有 `DATABASE_URL` 时本路由可用（`server.ts` 同时把全站熔断
+ * 到 `/init`）；配置生效并重启后返回 403。未初始化期间**不限制来源** ——
+ * 部署时请确保端口只在受控网络内可达。
  */
 
 const ACTIONS: readonly EnvAction[] = ["venv", "pip", "writePythonBin", "all", "databaseUrl"];
 
-function assertSetupMode(): void {
-  if (!isSetupMode()) {
-    throw new ForbiddenError("setup 模式未开启（DATABASE_URL 已配置），请使用 /admin/env");
+function assertUninitialized(): void {
+  if (!isUninitialized()) {
+    throw new ForbiddenError("站点已完成初始化，/init 已封禁；请使用 /admin/env");
   }
 }
 
@@ -54,12 +55,12 @@ function parseBody(body: unknown): ParsedAction {
 }
 
 export const GET = apiHandler(async (_req: NextRequest) => {
-  assertSetupMode();
+  assertUninitialized();
   const status = await buildEnvStatus();
   return NextResponse.json({
     status,
     job: getEnvJobState(),
-    setup: {
+    init: {
       enabled: true,
       databaseUrlWritten: await isDatabaseUrlWritten(),
     },
@@ -67,11 +68,11 @@ export const GET = apiHandler(async (_req: NextRequest) => {
 });
 
 export const POST = apiHandler(async (req: NextRequest) => {
-  assertSetupMode();
+  assertUninitialized();
   const body: unknown = await req.json().catch(() => null);
   const { action, databaseUrl } = parseBody(body);
   if (!startEnvJob(action, databaseUrl)) {
-    throw new ConflictError(getEnvJobState().error ?? "已有环境任务在执行，请等待其结束");
+    throw new ConflictError(getEnvJobState().error ?? "已有初始化任务在执行，请等待其结束");
   }
   return NextResponse.json({ job: getEnvJobState() }, { status: 202 });
 });
