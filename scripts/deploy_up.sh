@@ -163,6 +163,56 @@ DO_RESTART="$5"
 
 cd "$ROOT"
 
+# ---------------------------------------------------------------------------
+# 清理上一版残留的源码文件。
+#
+# 解包 / rsync 只覆盖、不删除：旧版本里被改名或删除的文件（例如
+# src/app/setup/SetupWizard.tsx）会留在服务器上，被 next build 当成有效路由一起
+# 编译 —— 旧文件引用已改名的字段就会报类型错误，同时白白吃掉 CPU 与内存。
+#
+# 依据部署包里的 MANIFEST.txt 做差集：只在源码目录（src / scripts / prisma /
+# public）内清理，绝不碰 .env、.venv、node_modules、.next、data 等运行期数据。
+# ---------------------------------------------------------------------------
+prune_stale_sources() {
+  if [ ! -f MANIFEST.txt ]; then
+    echo "[remote] 未找到 MANIFEST.txt，跳过残留文件清理"
+    return 0
+  fi
+
+  manifest_list="$(mktemp)"
+  present_list="$(mktemp)"
+  stale_list="$(mktemp)"
+
+  # MANIFEST 由 Windows 生成，是 CRLF；先去掉 \r 再取第 2 列（路径）。
+  tr -d '\r' < MANIFEST.txt |
+    awk 'NF >= 2 && $2 ~ /^(src|scripts|prisma|public)\// { print $2 }' |
+    sort -u > "$manifest_list"
+
+  { find src scripts prisma public -type f 2>/dev/null || true; } |
+    sed 's|^\./||' | sort -u > "$present_list"
+
+  comm -23 "$present_list" "$manifest_list" > "$stale_list"
+
+  if [ -s "$stale_list" ]; then
+    echo "[remote] 清理上一版残留文件："
+    while IFS= read -r stale; do
+      echo "  - ${stale}"
+      rm -f -- "$stale"
+    done < "$stale_list"
+    find src scripts prisma public -type d -empty -delete 2>/dev/null || true
+  else
+    echo "[remote] 无残留文件需要清理"
+  fi
+
+  rm -f "$manifest_list" "$present_list" "$stale_list"
+}
+prune_stale_sources
+
+# 旧构建产物会与新代码混杂，构建前清掉（只删 .next，不影响运行期数据）。
+if [ "$SKIP_BUILD" != "1" ]; then
+  rm -rf .next
+fi
+
 # 首次部署没有 .env 是**允许**的：此时跳过数据库迁移与播种，照常构建并启动，
 # 服务会以「未初始化」状态运行：全站请求熔断到免登录向导 /init，由向导或
 # `npm run setup` 补齐 DATABASE_URL / .venv / Python 依赖后再重启。
@@ -181,8 +231,26 @@ if [ "$SKIP_BUILD" != "1" ]; then
   npm ci
   echo "[remote] prisma generate"
   npx prisma generate
-  echo "[remote] next build"
-  npx next build
+
+  # 收敛构建并发，避免小规格云主机被 next build 打满 CPU / 内存。
+  # 质量门禁（lint + tsc + test）已在本地打包前跑完，服务器只构建与运行，
+  # 因此默认跳过构建内置的 ESLint 与类型检查（可用环境变量覆盖）。
+  export NEXT_BUILD_CPUS="${NEXT_BUILD_CPUS:-2}"
+  export NEXT_BUILD_SKIP_CHECKS="${NEXT_BUILD_SKIP_CHECKS:-1}"
+  export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}"
+
+  # 再叠一层硬性 CPU 限制：nice 降低优先级（不抢线上服务），
+  # NEXT_BUILD_TASKSET=0,1 可把构建钉在指定核上（taskset 不存在时自动忽略）。
+  build_cmd=(npx next build)
+  if [ -n "${NEXT_BUILD_TASKSET:-}" ] && command -v taskset >/dev/null 2>&1; then
+    build_cmd=(taskset -c "${NEXT_BUILD_TASKSET}" "${build_cmd[@]}")
+  fi
+  if command -v nice >/dev/null 2>&1; then
+    build_cmd=(nice -n "${NEXT_BUILD_NICE:-10}" "${build_cmd[@]}")
+  fi
+
+  echo "[remote] next build (cpus=${NEXT_BUILD_CPUS}, skipChecks=${NEXT_BUILD_SKIP_CHECKS}, taskset=${NEXT_BUILD_TASKSET:-none}, nice=${NEXT_BUILD_NICE:-10})"
+  "${build_cmd[@]}"
 fi
 
 if [ "$NO_DB" = "0" ]; then

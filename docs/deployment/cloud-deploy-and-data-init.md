@@ -219,6 +219,58 @@ npm run setup -- --database-url "mysql://user:pass@127.0.0.1:3306/stock_platform
 - 「行情守护」页手动启动/重启也会被同一道闸门拦截，并给出明确原因；
 - 需要彻底关闭自动启动时设 `REALTIME_AUTOSTART=0`（页面仍可手动启动）。
 
+### 坑 7：旧版本残留文件会让构建失败并吃满 CPU
+
+解包 / rsync **只覆盖、不删除**。上一版里被改名或删除的文件会留在服务器上，被
+`next build` 当成有效路由一起编译 —— 旧文件引用已改名的字段就会直接报类型错误，
+例如从 `/setup` 改名为 `/init` 后残留的 `src/app/setup/SetupWizard.tsx`：
+
+```
+Type error: Property 'setup' does not exist on type 'EnvStatusResponse ...'
+```
+
+处理方式：
+
+- 用 `scripts/deploy_up.sh` 部署时，脚本会依据包内 `MANIFEST.txt` 对
+  `src/`、`scripts/`、`prisma/`、`public/` 做差集清理（只删残留，绝不碰
+  `.env` / `.venv` / `node_modules` / `data`），并在构建前清掉 `.next`；
+- 手工解包时，请先删掉旧目录再解包，或至少执行：
+
+  ```bash
+  cd /www/stock
+  rm -rf src/app/setup src/app/api/setup src/lib/setup-guard.ts .next
+  ```
+
+### 坑 8：收敛构建并发（小规格云主机必看）
+
+`next build` 默认按 CPU 核数开 worker，内置的 ESLint 与类型检查还会再起进程，
+小规格机器上容易把 CPU / 内存打满。可用环境变量收敛（只影响构建，不改产物）：
+
+| 变量 | 作用 | 默认 |
+|---|---|---|
+| `NEXT_BUILD_CPUS` | 构建并发 worker 数 | CPU 核数 |
+| `NEXT_BUILD_WORKER_THREADS` | 设为 `0` 关闭 worker 线程，改用子进程（更省内存） | 开启 |
+| `NEXT_BUILD_SKIP_CHECKS` | 设为 `1` 跳过构建内置 ESLint 与类型检查 | 不跳过 |
+| `NEXT_BUILD_TASKSET` | 钉在指定核上（如 `0,1`），硬性 CPU 上限 | 不绑核 |
+| `NEXT_BUILD_NICE` | `nice` 优先级（越大越让路给线上服务） | `10` |
+
+```bash
+NEXT_BUILD_CPUS=2 NEXT_BUILD_SKIP_CHECKS=1 NEXT_BUILD_TASKSET=0,1 \
+  NODE_OPTIONS=--max-old-space-size=4096 npx next build
+```
+
+跳过内置检查是安全的：质量门禁（lint + tsc + test）已在**本地打包前**由
+`scripts/package_up.py` 强制跑完，服务器只负责构建与运行。
+`scripts/deploy_up.sh` 默认就带上 `NEXT_BUILD_CPUS=2`、`NEXT_BUILD_SKIP_CHECKS=1`
+与 `nice -n 10`；机器很小时再加 `NEXT_BUILD_TASKSET=0,1` 绑核。
+
+另外两点很关键：
+
+- **服务器上不要跑 dev**（`npm run dev` / `tsx server.ts` 不带 `--prod`）：dev 模式
+  按需编译，请求一来就编译，CPU 长期飙高。必须 `npm run build` 后用
+  `npm run start:prod`。
+- **只构建一次**：`.next` 产物可直接复用，改代码才需要重新构建。
+
 ### 坑 1：服务器端不要跑质量校验（已从 build 链路移除）
 
 `package.json` 早期把 `prebuild = npm run validate` 挂在 `build` 上，导致服务器

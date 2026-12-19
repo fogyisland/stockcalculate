@@ -1,4 +1,16 @@
 /** @type {import('next').NextConfig} */
+
+// ---- 构建期资源限制（只影响 `next build` 的并发，不改变产物）----
+// 服务器 CPU / 内存吃紧时用环境变量收敛并发，默认行为与原来完全一致：
+//   NEXT_BUILD_CPUS=2          限制构建并发 worker 数（默认 = CPU 核数）
+//   NEXT_BUILD_WORKER_THREADS=0 关闭 worker 线程，改用子进程（更省内存）
+//   NEXT_BUILD_SKIP_CHECKS=1   跳过构建内置的 ESLint 与类型检查
+// 质量门禁（lint + tsc + test）已在本地打包前由 scripts/package_up.py 强制跑完，
+// 服务器只负责构建与运行，因此可以放心跳过内置检查。
+const buildCpus = Number.parseInt(process.env.NEXT_BUILD_CPUS ?? "", 10);
+const useBuildWorkerThreads = process.env.NEXT_BUILD_WORKER_THREADS !== "0";
+const skipBuildChecks = process.env.NEXT_BUILD_SKIP_CHECKS === "1";
+
 const nextConfig = {
   reactStrictMode: true,
   // Allow an isolated build output dir (e.g. NEXT_DIST_DIR=.next-walk) so a
@@ -30,8 +42,12 @@ const nextConfig = {
     return config;
   },
   experimental: {
-    optimizePackageImports: ["antd", "@ant-design/icons", "echarts", "dayjs"]
+    optimizePackageImports: ["antd", "@ant-design/icons", "echarts", "dayjs"],
+    ...(Number.isInteger(buildCpus) && buildCpus > 0 ? { cpus: buildCpus } : {}),
+    ...(useBuildWorkerThreads ? {} : { workerThreads: false }),
   },
+  eslint: { ignoreDuringBuilds: skipBuildChecks },
+  typescript: { ignoreBuildErrors: skipBuildChecks },
   async headers() {
     return [
       {
