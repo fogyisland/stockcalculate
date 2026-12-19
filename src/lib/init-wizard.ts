@@ -300,6 +300,14 @@ export async function buildInitWizardState(): Promise<InitWizardState> {
     job: getInitJobState(),
     seedsProgress: getInitProgress(),
     seedsLastRun,
-    seedSteps: getSeedStepCatalog(),
+    seedSteps: getSeedStepCatalog().map((step) =>
+      step.id === "rbac"
+        ? {
+            ...step,
+            description:
+              "写入 10 项权限、3 个角色及角色权限（向导不创建内置默认账号，管理员已在第 3 步创建）",
+          }
+        : step,
+    ),
   };
 }
