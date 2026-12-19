@@ -15,7 +15,8 @@ import {
   MenuFoldOutlined,
   MenuUnfoldOutlined,
   DashboardOutlined,
-  GlobalOutlined
+  GlobalOutlined,
+  SettingOutlined
 } from "@ant-design/icons";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -132,6 +133,12 @@ const MENU_GROUPS: MenuGroupDef[] = [
         key: "/admin/init",
         icon: <DatabaseOutlined />,
         label: <Link href="/admin/init">数据初始化</Link>,
+        perm: "report:config"
+      },
+      {
+        key: "/admin/env",
+        icon: <SettingOutlined />,
+        label: <Link href="/admin/env">环境初始化</Link>,
         perm: "report:config"
       },
       {

@@ -102,6 +102,14 @@ export class RealtimeDaemonManager {
   private initialized = false;
   private initPromise: Promise<void> | null = null;
   private started = false;
+  /**
+   * 是否允许 supervisor 自动拉起守护进程。
+   *
+   * 只有 `start()`（服务启动时判定环境就绪）或管理员的显式动作（启动 / 重启 /
+   * 启用）才会置为 true。`ensureReady()` 只做初始化 + 起 supervisor，**不会**置位
+   * —— 否则首次部署（环境未就绪）时 supervisor 会把守护进程拉起来并陷入崩溃循环。
+   */
+  private spawnAllowed = false;
 
   private config: RealtimeDaemonConfig = normalizeDaemonConfig({});
   private lifetime: DaemonLifetimeStats = emptyLifetimeStats();
@@ -171,6 +179,7 @@ export class RealtimeDaemonManager {
     this.ensureSupervisor();
     if (this.started) return;
     this.started = true;
+    this.spawnAllowed = true;
     await this.runExclusive(async () => {
       if (this.config.enabled && !this.proc && !this.restartTimer) {
         this.spawnProcess("boot");
@@ -206,6 +215,9 @@ export class RealtimeDaemonManager {
         this.state = "stopped";
         return;
       }
+
+      // 管理员显式启用 —— 允许 supervisor 之后自动拉起 / 重启守护进程。
+      this.spawnAllowed = true;
 
       const wasDisabled = !previous.enabled;
       const globalSettings = getNetworkSettingsSync();
@@ -269,6 +281,8 @@ export class RealtimeDaemonManager {
       }
       this.consecutiveCrashes = 0;
       this.lastHealthRestartAt = 0;
+      // 管理员显式启动 / 重启 —— 允许 supervisor 之后自动拉起守护进程。
+      this.spawnAllowed = true;
 
       if (action === "start") {
         if (this.restartTimer) {
@@ -731,6 +745,9 @@ export class RealtimeDaemonManager {
         const status = this.buildStatus();
 
         if (!this.config.enabled) return;
+
+      // 环境未就绪（server.ts 只调用了 ensureReady）时不允许自动拉起进程。
+      if (!this.spawnAllowed) return;
 
         if (
           !this.proc &&

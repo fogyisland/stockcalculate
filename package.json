@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "tsx server.ts --prod",
     "start:prod": "tsx server.ts --prod --port 3855",
+    "setup": "tsx scripts/setup.ts",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:seed": "tsx prisma/seed.ts",

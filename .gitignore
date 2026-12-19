@@ -24,6 +24,9 @@ cookies-*.txt
 .env
 .env.local
 
+# 首次部署向导的一次性口令（服务端生成，0600，绝不入库）
+.setup-token
+
 # 本地 MySQL 实例（mysqld datadir / tmp）与本地调试产物（含会话 cookie）
 .localdb/
 

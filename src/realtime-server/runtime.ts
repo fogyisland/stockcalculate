@@ -43,6 +43,15 @@ export interface RealtimeRuntime {
   handleHttp(req: IncomingMessage, res: ServerResponse): boolean;
   /** Live bridge state + latest daemon stats for the daemon manager. */
   getTelemetry(): DaemonRuntimeTelemetry;
+  /**
+   * 开始连接 Python 守护进程（幂等）。
+   *
+   * **不会自动调用**：守护进程没起来时连接只会得到 ECONNREFUSED 刷屏，
+   * 由 `server.ts` 在确认环境就绪且守护进程已拉起后才调用。
+   */
+  startBridge(): void;
+  /** 断开与 Python 守护进程的连接并停止重连（幂等）。 */
+  stopBridge(): void;
   /** Stop background loops, disconnect clients and close the Python bridge. */
   close(): Promise<void>;
 }
@@ -112,13 +121,15 @@ export function createRealtimeRuntime(prisma: PrismaClient): RealtimeRuntime {
 
   // Whenever the global union of subscriptions changes, push it to the
   // Python daemon so it knows which codes to poll.
-  // Register BEFORE bridge.start() so an early union update from an
-  // early-subscribing client is not lost (the handler list must already exist).
+  // Registered regardless of bridge state, so an early union update from an
+  // early-subscribing client is not lost once the bridge starts.
   subs.onUnionChange((union) => {
     bridge.setSubscriptions(union);
   });
 
-  bridge.start();
+  // NOTE: 这里**不**调用 bridge.start() —— 守护进程没起来时连接只会得到
+  // ECONNREFUSED 刷屏。由 server.ts 通过 startBridge() 在环境就绪且守护进程
+  // 已拉起之后触发（见 src/lib/realtime-env-gate.ts）。
 
   const aliveClients = new WeakSet<WebSocket>();
 
@@ -272,5 +283,12 @@ export function createRealtimeRuntime(prisma: PrismaClient): RealtimeRuntime {
     await closed;
   };
 
-  return { handleUpgrade, handleHttp, getTelemetry, close };
+  return {
+    handleUpgrade,
+    handleHttp,
+    getTelemetry,
+    startBridge: () => bridge.start(),
+    stopBridge: () => bridge.stop(),
+    close,
+  };
 }

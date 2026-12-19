@@ -102,7 +102,7 @@ python scripts/package_up.py --include-daily   # 额外把 data/daily 打进包�
 | Node.js | ≥ 18（推荐 20/22 LTS） | `npm ci` / `npx next build` / `npm start` 均需要 |
 | MySQL | 8.x | 库必须已创建；21 张业务表由 `npx prisma migrate deploy` 建立 |
 | Python | 3.10+ | **运行时必需**：行情守护进程、因子流水线（backfill/retrain/predict/backtest）、报告生成、因子分析接口均以子进程调用 Python |
-| Python 依赖 | `scripts/requirements.txt` | `pip install -r scripts/requirements.txt` |
+| Python 依赖 | `scripts/requirements.txt` | 装进应用根的 `.venv`（Ubuntu 24.04 有 PEP 668，禁止直接 `pip install` 到系统）；见 3.4 |
 | 端口 | 3855 | 页面 + API + `/realtime/ws` + `/healthz` 共用同一端口；需在安全组/防火墙放行 |
 | 磁盘 | ≥ 10 GB | `data/daily` 1.2 GiB + `node_modules` 约 0.5 GB + `.next` 约 0.2 GB + MySQL 数据 |
 | 内存 | ≥ 4 GB（8 GB 更稳） | DuckDB 扫描 parquet 与 LightGBM 训练是内存大户 |
@@ -160,6 +160,60 @@ npm run start:prod                        # tsx server.ts --prod --port 3855（�
 
 若云端不使用 git，而是 rsync/scp 同步文件，请同步应用根下的全部路径
 （`package.json`、`src/`、`prisma/`、`server.ts`、`scripts/`、`data/`）。
+
+### 3.4 首次环境初始化（`.env` / 虚拟环境 / Python 依赖）
+
+部署包**不携带** `.env`、`.venv`、`.setup-token`，这三样必须在服务器上生成。
+提供两条等价路径，共用同一套实现（`src/lib/env-setup.ts`）：
+
+**A. 页面向导（推荐，免登录）**
+
+```bash
+cd /opt/stock
+npm ci && npx prisma generate && npm run build
+npm run start:prod
+# 启动日志里会打印：
+#   ========== 首次部署 setup 模式 ==========
+#   打开 http://<主机>:3855/setup
+#   一次性口令：<48 位十六进制>
+```
+
+浏览器打开 `http://<主机>:3855/setup`，粘贴口令后依次：
+
+1. 写入 `DATABASE_URL`（只写 `.env`，需重启才生效）；
+2. 点「一键准备」——后台创建 `.venv`、安装 `scripts/requirements.txt`、写入 `PYTHON_BIN`，
+   页面可随时关闭，进度下次打开继续显示；
+3. 重启服务（`npm run start:prod`）。此时 `DATABASE_URL` 生效，**setup 模式自动关闭**，
+   `/setup` 与 `/api/setup` 不再可访问。
+
+> 安全边界：向导免登录但必须持有一次性口令；口令在**服务启动时**生成并打印，
+> 同时以 0600 写入应用根 `.setup-token`（不入 git、不进部署包）。
+> 一旦 `DATABASE_URL` 生效并重启，向导入口整体消失 —— 之后的环境维护走
+> 「管理配置 → 环境初始化」（`/admin/env`，需 `report:config` 权限）。
+
+**B. 命令行（无需口令，SSH 即可）**
+
+```bash
+cd /opt/stock
+npm run setup -- --check          # 只读自检，不改任何东西
+npm run setup                     # .env → venv → pip → 写入 PYTHON_BIN → migrate → seed
+npm run setup -- --skip-migrate   # 只准备环境，不动数据库
+npm run setup -- --database-url "mysql://user:pass@127.0.0.1:3306/stock_platform"
+```
+
+全部步骤幂等：已存在的 `.env` 键、已创建的 `.venv`、已装好的依赖都会被跳过。
+
+### 坑 6：实时行情不会在环境就绪前启动
+
+守护进程（`scripts/realtime_daemon.py`）与 Python 桥接（`ws://localhost:8765`）
+都依赖 akshare / websockets 等包。**环境没就绪时两者都不会启动，也不会连接**：
+
+- `server.ts` 启动时用 `src/lib/realtime-env-gate.ts` 只读探测解释器与关键依赖；
+- 未就绪 → 只初始化守护进程管理器（状态接口可用），不拉起进程、不连桥接，
+  因此首次部署不会再看到 `[python-bridge] connect ECONNREFUSED 127.0.0.1:8765` 刷屏；
+- 就绪后**重启服务**才会自动启动（守护进程的解释器在构造时就固定了）；
+- 「行情守护」页手动启动/重启也会被同一道闸门拦截，并给出明确原因；
+- 需要彻底关闭自动启动时设 `REALTIME_AUTOSTART=0`（页面仍可手动启动）。
 
 ### 坑 1：服务器端不要跑质量校验（已从 build 链路移除）
 

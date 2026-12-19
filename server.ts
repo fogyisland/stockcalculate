@@ -17,6 +17,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "http";
 import { parse } from "url";
 import path from "path";
 import { fileURLToPath } from "url";
+import type { PrismaClient } from "@prisma/client";
 
 // 应用根目录（== 仓库根目录）注入环境变量：`src/lib/app-paths.ts` 据此解析
 // `data/`、`scripts/`、`prisma/` 的绝对位置，与进程启动目录无关。
@@ -110,6 +111,22 @@ function handleLiveness(
   return true;
 }
 
+/**
+ * setup 模式下的 Prisma 占位：任何属性访问都抛错。
+ *
+ * 首次部署没有 `DATABASE_URL` 时不能构造真实客户端（可能直接抛错），而向导本身
+ * 不需要数据库。真正访问数据库的路径（如 WS 鉴权）各自有 try/catch，会返回 500。
+ */
+function createUnavailablePrisma(): PrismaClient {
+  return new Proxy({} as PrismaClient, {
+    get(_target, property) {
+      throw new Error(
+        `数据库未配置（setup 模式），无法访问 prisma.${String(property)}`,
+      );
+    },
+  });
+}
+
 async function main(): Promise<void> {
   const { default: next } = await import("next");
   const { PrismaClient } = await import("@prisma/client");
@@ -124,18 +141,87 @@ async function main(): Promise<void> {
   await app.prepare();
   const handleUpgrade = app.getUpgradeHandler();
 
-  const prisma = new PrismaClient();
+  // 首次部署（进程内没有 DATABASE_URL）：在**启动时**生成并打印一次性口令，
+  // 而不是等第一个请求触发 —— 避免攻击者抢先拿到写 .env / 装依赖的能力。
+  const { ensureSetupToken, isSetupMode } = await import(
+    "./src/lib/setup-guard"
+  );
+  const setupMode = isSetupMode();
+  if (setupMode) {
+    try {
+      await ensureSetupToken();
+    } catch (err) {
+      console.error("[setup] 生成一次性口令失败:", describeError(err));
+    }
+  }
+
+  // setup 模式下不构造真实 PrismaClient：没有 DATABASE_URL 时它可能直接抛错，
+  // 而向导本身不需要数据库。用「任何访问都抛错」的代理占位 —— 真正用到数据库的
+  // 路径（WS 鉴权等）会被各自的 try/catch 兜住并返回 500。
+  const prisma: PrismaClient = setupMode
+    ? createUnavailablePrisma()
+    : new PrismaClient();
   const runtime = createRealtimeRuntime(prisma);
   const { RealtimeDaemonManager } = await import(
     "./src/lib/realtime-daemon-manager"
   );
+  const {
+    checkRealtimeEnv,
+    isRealtimeAutostartDisabled,
+    realtimeEnvHint,
+  } = await import("./src/lib/realtime-env-gate");
   const daemonManager = RealtimeDaemonManager.getInstance();
   daemonManager.attachTelemetry(() => runtime.getTelemetry());
+
+  // 实时行情的启动闸门：虚拟环境 / Python 依赖没就绪时，既不拉起守护进程，
+  // 也不连接 Python 桥接 —— 避免首次部署时崩溃循环与 ECONNREFUSED 刷屏。
+  // 环境就绪后需要重启服务才会生效（守护进程的解释器在构造时就固定了）。
+  let realtimeEnvReady = false;
   try {
-    await daemonManager.start();
+    const gate = await checkRealtimeEnv();
+    realtimeEnvReady = gate.ready;
+    if (!gate.ready) {
+      console.warn(
+        `[realtime] 环境未就绪，已跳过守护进程与桥接启动：${gate.reason}`,
+      );
+      console.warn(`[realtime] ${realtimeEnvHint()}`);
+      await daemonManager.ensureReady();
+    } else if (isRealtimeAutostartDisabled()) {
+      console.log(
+        "[realtime] REALTIME_AUTOSTART 已关闭，守护进程不自动启动（可在「行情守护」页手动启动）",
+      );
+      await daemonManager.ensureReady();
+    } else {
+      await daemonManager.start();
+    }
   } catch (err) {
     console.error("[realtime-daemon] manager start failed:", describeError(err));
   }
+
+  // 桥接跟随守护进程的实际状态：守护进程在跑才连接，停了就断开。
+  // 这样管理员在页面上手动启停守护进程时，桥接会自动跟上，不会残留重连噪音。
+  const syncBridge = async (): Promise<void> => {
+    try {
+      if (!realtimeEnvReady) {
+        runtime.stopBridge();
+        return;
+      }
+      const status = await daemonManager.getStatus();
+      const state = status.process.state;
+      const active =
+        status.config.enabled &&
+        (state === "starting" || state === "running" || state === "restarting");
+      if (active) runtime.startBridge();
+      else runtime.stopBridge();
+    } catch (err) {
+      console.error("[realtime] bridge sync failed:", describeError(err));
+    }
+  };
+  await syncBridge();
+  const bridgeSyncTimer = setInterval(() => {
+    void syncBridge();
+  }, 15_000);
+  bridgeSyncTimer.unref();
 
   const server = createServer((req, res) => {
     if (handleLiveness(req, res)) return;
@@ -207,9 +293,10 @@ async function main(): Promise<void> {
     }, 5000);
     forceExit.unref();
     try {
+      clearInterval(bridgeSyncTimer);
       await daemonManager.shutdown();
       await runtime.close();
-      await prisma.$disconnect();
+      if (!setupMode) await prisma.$disconnect();
     } catch (err) {
       console.error("[server] shutdown cleanup failed:", describeError(err));
     }

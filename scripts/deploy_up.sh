@@ -105,6 +105,8 @@ RSYNC_EXCLUDES=(
   --exclude '/.next-*/'
   --exclude '/.env'
   --exclude '/.env.local'
+  --exclude '/.setup-token'
+  --exclude '/.venv/'
   --exclude '/.eslintcache'
   --exclude '/tsconfig.tsbuildinfo'
   --exclude '/cookies-*.txt'
@@ -162,10 +164,14 @@ DO_RESTART="$5"
 
 cd "$ROOT"
 
-if [ ! -f .env ]; then
-  echo "[remote] 缺少 $ROOT/.env" >&2
-  echo "[remote] 至少需要 DATABASE_URL 与 SESSION_SECRET，参考 .env.example" >&2
-  exit 1
+# 首次部署没有 .env 是**允许**的：此时跳过数据库迁移与播种，照常构建并启动，
+# 服务会以 setup 模式运行（启动日志打印一次性口令），由 /setup 向导或
+# `npm run setup` 补齐 DATABASE_URL / .venv / Python 依赖后再重启。
+NO_DB=0
+if [ ! -f .env ] || ! grep -q '^[[:space:]]*DATABASE_URL=' .env; then
+  NO_DB=1
+  echo "[remote] 未检测到 .env 中的 DATABASE_URL —— 跳过 migrate / seed（首次部署）"
+  echo "[remote] 服务将以 setup 模式启动，请打开 http://<主机>:${PORT}/setup 完成初始化"
 fi
 
 if [ "$SKIP_BUILD" != "1" ]; then
@@ -180,13 +186,15 @@ if [ "$SKIP_BUILD" != "1" ]; then
   npx next build
 fi
 
-echo "[remote] prisma migrate deploy"
-npx prisma migrate deploy
+if [ "$NO_DB" = "0" ]; then
+  echo "[remote] prisma migrate deploy"
+  npx prisma migrate deploy
 
-# 全新库没有任何账号，而 /admin/init 需要登录后才能访问（鸡生蛋）。
-# 空库时创建默认账号（admin/admin、viewer/viewer）；已有账号则完全跳过。
-echo "[remote] seed:if-empty"
-npm run seed:if-empty
+  # 全新库没有任何账号，而 /admin/init 需要登录后才能访问（鸡生蛋）。
+  # 空库时创建默认账号（admin/admin、viewer/viewer）；已有账号则完全跳过。
+  echo "[remote] seed:if-empty"
+  npm run seed:if-empty
+fi
 
 if [ "$DO_RESTART" = "1" ]; then
   echo "[remote] 重启服务 ${SERVICE}"
