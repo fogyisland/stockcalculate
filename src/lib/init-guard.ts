@@ -3,7 +3,8 @@ import { ENV_FILE_PATH, readEnvFile } from "./env-file";
 /**
  * 站点初始化状态机。
  *
- * - `unconfigured`：进程内没有 `DATABASE_URL` —— 数据库不可用，登录必然失败；
+ * - `unconfigured`：数据库不可用 —— 没有 `DATABASE_URL`，**或** 连接串写了但数据库
+ *   连不上（库不存在 / 账号密码错 / MySQL 没起）；此时 `/` 一律跳 `/init`；
  * - `configuring`：连接串已生效、表已建好，但初始化流程还没走完（管理员 / 播种）；
  * - `ready`：初始化完成 —— 全站熔断解除，`/init` 与 `/api/init` 封禁。
  *
@@ -32,8 +33,8 @@ function setStage(stage: InitStage): InitStage {
 /**
  * 当前阶段（同步读取，供 HTTP 入口逐请求判定）。
  *
- * 尚未探测时按最保守推断：有连接串视为 ready（保持既有线上行为，避免数据库
- * 短暂抖动就把线上服务熔断到向导），没有则视为未初始化。
+ * `server.ts` 在监听端口之前一定会先跑 `probeInitStage()`，所以这里只是兜底：
+ * 尚未探测时按「有连接串 = ready」处理，避免在探测完成前把站点误判成未初始化。
  */
 export function getInitStage(): InitStage {
   if (G.__initStage) return G.__initStage;
@@ -48,8 +49,8 @@ export function isUninitialized(): boolean {
 /**
  * 探测并写入阶段（启动时调用一次；向导每完成一步也会刷新）。
  *
- * 数据库探测失败时**按 ready 处理**：线上服务可能只是数据库短暂不可达，
- * 不能因此把整个站点熔断到初始化向导。
+ * 顺序：没有连接串 → `unconfigured`；`.env` 里有 `INIT_COMPLETED=1` → `ready`；
+ * 否则查数据库 —— 有账号 `ready`、没账号 `configuring`、**连不上 `unconfigured`**。
  */
 export async function probeInitStage(): Promise<InitStage> {
   if (!process.env.DATABASE_URL?.trim()) {
@@ -72,11 +73,19 @@ export async function probeInitStage(): Promise<InitStage> {
     const userCount = await client.user.count();
     return setStage(userCount > 0 ? "ready" : "configuring");
   } catch (err) {
+    // 数据库连不上（库不存在 / 账号密码错 / MySQL 没起）：按「未初始化」处理，
+    // 让 `/` 自动跳 `/init` —— 首次部署最常见的卡点就是「.env 写了但库不通」，
+    // 这时只有向导能修（重写连接串、建库、迁移）。
+    //
+    // ⚠️ 代价：线上站点若在数据库不可达时重启，也会被熔断到向导页面，而向导在
+    // 初始化完成前不限制访问来源（可写 .env、装依赖、创建管理员）。
+    // 已完成初始化的站点会在 `.env` 里留下 `INIT_COMPLETED=1`（上面已优先判定），
+    // 因此只有「从未走过向导」的部署才会落到这里。
     console.warn(
-      "[init] 数据库探测失败，按「已初始化」处理（不熔断线上服务）：",
+      "[init] 数据库探测失败，按「未初始化」处理（/ 将跳转到 /init）：",
       err instanceof Error ? err.message : err,
     );
-    return setStage("ready");
+    return setStage("unconfigured");
   }
 }
 

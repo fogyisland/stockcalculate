@@ -211,7 +211,7 @@ async function main(): Promise<void> {
     console.log("========== 站点未完成初始化 ==========");
     console.log(
       bootStage === "unconfigured"
-        ? "检测到 DATABASE_URL 未配置，全站请求已熔断到初始化向导。"
+        ? "数据库不可用（未配置 DATABASE_URL，或连接串写好但数据库连不上），全站请求已熔断到初始化向导。"
         : "数据库已连接但还没有管理员账号，全站请求已熔断到初始化向导。",
     );
     console.log(`打开 http://<本机或内网地址>:${port}/init 完成初始化（无需登录、无需重启）`);

@@ -174,12 +174,20 @@ npm ci && npx prisma generate && npm run build
 npm run start:prod
 # 启动日志里会打印：
 #   ========== 站点未完成初始化 ==========
-#   检测到 DATABASE_URL 未配置，全站请求已熔断到初始化向导
+#   数据库不可用（未配置 DATABASE_URL，或连接串写好但数据库连不上），
+#   全站请求已熔断到初始化向导
 ```
 
 此时**全站熔断**：除 `/init`、`/api/init`、静态资源与 `/healthz` 外，页面请求一律 302 跳
 `/init`，API 请求返回 503，WebSocket 升级被拒。浏览器打开 `http://<主机>:3855/init`
 （或任意地址，会自动跳过来），按四步走完：
+
+> 判定规则（`src/lib/init-guard.ts`）：没有 `DATABASE_URL` → 未初始化；`.env` 里有
+> `INIT_COMPLETED=1` → 已初始化；否则查数据库 —— 有账号算已初始化、没有账号算未完成、
+> **连不上（库不存在 / 密码错 / 3306 没放行）也算未初始化**，`/` 同样自动跳 `/init`。
+>
+> ⚠️ 因此「数据库抖动时重启」也会把站点熔断到向导；已完成初始化的站点因为 `.env` 里
+> 留有 `INIT_COMPLETED=1` 不会受影响。
 
 1. **数据库连接** —— 填 MySQL 连接串 → 先测连通性，再写 `.env`、热加载到当前进程，
    最后跑 `prisma migrate deploy` 建表（写错连接串不会污染 `.env`）；
