@@ -120,6 +120,8 @@ export class RealtimeDaemonManager {
   private procGeneration = 0;
   private procStartedAt: number | null = null;
   private spawnedProxyKey = "";
+  /** 当前进程实际 spawn 时使用的解释器（用于检测运行期 `PYTHON_BIN` 变更）。 */
+  private spawnedPythonBin: string | null = null;
   private state: DaemonProcessState = "stopped";
   private stopIntents = new Map<number, StopIntent>();
 
@@ -322,6 +324,28 @@ export class RealtimeDaemonManager {
       if (proxyRuntimeKey(runtime) === this.spawnedProxyKey) return { restarted: false };
       await this.stopProcess("restart");
       this.spawnProcess("config:global-proxy");
+      return { restarted: true };
+    });
+  }
+
+  /**
+   * 运行期 `PYTHON_BIN` 变更后调用（例如 `/init` 向导第 2 步写入虚拟环境解释器）。
+   *
+   * `start()` 在守护进程已经启动过时会直接返回，因此单靠它无法让**已在运行**的
+   * 守护进程换解释器。这里比较「spawn 时用的解释器」与「当前配置的解释器」，
+   * 不一致就重启一次；没在运行（或未启用）时什么都不做 —— 那种情况由
+   * `server.ts` 的实时行情闸门重新评估后调用 `start()` 拉起。
+   */
+  async syncPythonBin(): Promise<{ restarted: boolean }> {
+    await this.ensureReady();
+    return this.runExclusive(async () => {
+      if (!this.proc || !this.config.enabled) return { restarted: false };
+      if (this.spawnedPythonBin === this.pythonBin) return { restarted: false };
+      this.pushManagerLog(
+        `解释器已变更（${this.spawnedPythonBin ?? "?"} → ${this.pythonBin}），重启守护进程`,
+      );
+      await this.stopProcess("restart");
+      this.spawnProcess("config:python-bin");
       return { restarted: true };
     });
   }
@@ -568,6 +592,7 @@ export class RealtimeDaemonManager {
 
     this.proc = child;
     this.spawnedProxyKey = childRuntime.proxyKey;
+    this.spawnedPythonBin = this.pythonBin;
     child.stdout?.on("data", (chunk: Buffer | string) => this.appendOutput(chunk, false));
     child.stderr?.on("data", (chunk: Buffer | string) => this.appendOutput(chunk, true));
 

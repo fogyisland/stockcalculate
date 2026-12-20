@@ -298,6 +298,12 @@ async function main(): Promise<void> {
     try {
       console.log("[server] 运行期环境已变更，重新评估实时行情闸门");
       await applyRealtimeGate();
+      // 守护进程已经在跑时 `start()` 会直接返回，所以要单独同步一次解释器：
+      // PYTHON_BIN 变了就重启守护进程，否则它会继续用旧解释器。
+      const { restarted } = await daemonManager.syncPythonBin();
+      if (restarted) {
+        console.log("[server] PYTHON_BIN 已变更，守护进程已用新解释器重启");
+      }
       await syncBridge();
     } catch (err) {
       console.error("[realtime] 环境变更后重新评估失败：", describeError(err));
