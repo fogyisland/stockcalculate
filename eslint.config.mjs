@@ -23,6 +23,11 @@ const eslintConfig = [
       ".localdb/**",
       ".superpowers/**",
       "src/lib/meihua/_build/**",
+      // Python 虚拟环境（由 /init 向导第 2 步或 npm run setup 在应用根创建）：
+      // 里面是第三方包的 JS，扫进来会让 lint 门禁报上千条无关错误。
+      ".venv/**",
+      "venv/**",
+      "**/site-packages/**",
     ],
   },
   {
