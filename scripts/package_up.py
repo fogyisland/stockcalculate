@@ -155,12 +155,13 @@ def copy_tree(src: Path, dst: Path, ignore: list[str]) -> None:
     shutil.copytree(src, dst, ignore=shutil.ignore_patterns(*ignore), dirs_exist_ok=True)
 
 
-def clear_output(output: Path, attempts: int = 6, delay: float = 3.0) -> None:
+def clear_output(output: Path, attempts: int = 12, delay: float = 4.0) -> None:
     """Remove the previous bundle, retrying around transient Windows locks.
 
     The repo lives inside a Baidu netdisk sync scope; its indexer holds short
     lived handles on freshly written files, so a single `rmtree` can fail with
-    WinError 32 even though nothing is really using the bundle.
+    WinError 32 even though nothing is really using the bundle. The indexer can
+    hold a freshly copied parquet for 20-60s, hence the generous retry budget.
     """
     last_error: OSError | None = None
     for attempt in range(1, attempts + 1):
@@ -169,11 +170,12 @@ def clear_output(output: Path, attempts: int = 6, delay: float = 3.0) -> None:
             return
         except PermissionError as exc:
             last_error = exc
+            wait = min(delay * (1 + attempt // 3), 10.0)
             print(
                 f"[package_up] 清空旧包被占用（第 {attempt}/{attempts} 次）：{exc.filename}，"
-                f"{delay:.0f}s 后重试"
+                f"{wait:.0f}s 后重试"
             )
-            time.sleep(delay)
+            time.sleep(wait)
     raise SystemExit(
         f"[package_up] 无法清空 {output}：{last_error}\n"
         "请关闭网盘同步/杀毒索引后重试。"
