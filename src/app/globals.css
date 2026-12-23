@@ -2818,14 +2818,6 @@ section[id] {
   font-variant-numeric: tabular-nums;
 }
 
-.text-up {
-  color: var(--up);
-}
-
-.text-down {
-  color: var(--down);
-}
-
 /* Subtle custom scrollbars */
 ::-webkit-scrollbar {
   width: 7px;

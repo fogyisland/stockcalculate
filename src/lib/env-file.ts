@@ -87,10 +87,40 @@ export async function readEnvFile(filePath: string = ENV_FILE_PATH): Promise<Env
   }
 }
 
+/** Windows 下 rename 可能因其它进程（网盘 / 杀软 / 编辑器）瞬时持有目标文件而报这些错误，重试即可。 */
+const TRANSIENT_RENAME_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+const RENAME_ATTEMPTS = 5;
+const RENAME_BACKOFF_MS = 60;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    // 不阻塞进程退出（纯等待，无句柄泄漏）
+    timer.unref?.();
+  });
+}
+
+/** rename 临时文件到目标；遇到瞬时占用按退避重试，其它错误直接抛出。 */
+async function renameWithRetry(fromPath: string, toPath: string): Promise<void> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= RENAME_ATTEMPTS; attempt += 1) {
+    try {
+      await fs.rename(fromPath, toPath);
+      return;
+    } catch (err) {
+      lastError = err;
+      const code = (err as NodeJS.ErrnoException).code ?? "";
+      if (!TRANSIENT_RENAME_CODES.has(code) || attempt === RENAME_ATTEMPTS) break;
+      await sleep(RENAME_BACKOFF_MS * attempt);
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
+}
+
 /**
  * 更新（或追加）若干键值，保留文件中的注释、顺序与其它变量。
  *
- * 原子写：先写同目录临时文件再 `rename`。失败时原文件保持不变。
+ * 原子写：先写同目录临时文件再 `rename`（瞬时占用会重试）。失败时原文件保持不变。
  */
 export async function upsertEnvVars(
   vars: Record<string, string>,
@@ -122,7 +152,7 @@ export async function upsertEnvVars(
   const tempPath = `${filePath}.tmp-${process.pid}-${Date.now()}`;
   try {
     await fs.writeFile(tempPath, nextContent, { encoding: "utf8", mode: 0o600 });
-    await fs.rename(tempPath, filePath);
+    await renameWithRetry(tempPath, filePath);
   } catch (err) {
     await fs.rm(tempPath, { force: true }).catch(() => undefined);
     throw err;

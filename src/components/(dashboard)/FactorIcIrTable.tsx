@@ -43,7 +43,7 @@ export default function FactorIcIrTable({
           dataIndex: "icMean",
           sorter: (a, b) => a.icMean - b.icMean,
           render: (v: number) => (
-            <span style={{ color: v >= 0 ? "var(--up)" : "var(--down)" }}>{v.toFixed(4)}</span>
+            <span style={{ color: v > 0 ? "var(--up)" : v < 0 ? "var(--down)" : undefined }}>{v.toFixed(4)}</span>
           ),
         },
         {
@@ -64,7 +64,7 @@ export default function FactorIcIrTable({
           dataIndex: "ir",
           sorter: (a, b) => a.ir - b.ir,
           render: (v: number) => (
-            <span style={{ color: v >= 0 ? "var(--up)" : "var(--down)" }}>{v.toFixed(3)}</span>
+            <span style={{ color: v > 0 ? "var(--up)" : v < 0 ? "var(--down)" : undefined }}>{v.toFixed(3)}</span>
           ),
         },
         { title: "有效天数", dataIndex: "nDays", sorter: (a, b) => a.nDays - b.nDays },

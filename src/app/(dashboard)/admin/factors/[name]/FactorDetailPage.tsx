@@ -119,8 +119,8 @@ export default function FactorDetailPage({ factorName }: { factorName: string })
 
   const icStats = computeIcStats(data.icSeries);
   const icMean = icStats.mean;
-  const icColor = icMean === null ? undefined : icMean >= 0 ? "var(--up)" : "var(--down)";
-  const lsColor = data.longShortCumRet >= 0 ? "var(--up)" : "var(--down)";
+  const icColor = icMean === null ? undefined : icMean > 0 ? "var(--up)" : icMean < 0 ? "var(--down)" : undefined;
+  const lsColor = data.longShortCumRet > 0 ? "var(--up)" : data.longShortCumRet < 0 ? "var(--down)" : undefined;
 
   return (
     <div className="page-stack">

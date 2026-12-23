@@ -359,10 +359,10 @@ function fmtInt(v: number | null): string {
   return v == null ? "-" : Math.round(v).toLocaleString("en-US");
 }
 
-/** A-share convention: red for up, green for down. */
+/** A-share convention: red for up, green for down. 用全站色板变量，避免与其它页面出现两种“红/绿”。 */
 function fmtPct(v: number | null) {
-  if (v == null) return <span style={{ color: "#999" }}>-</span>;
-  const color = v > 0 ? "#cf1322" : v < 0 ? "#389e0d" : undefined;
+  if (v == null) return <span style={{ color: "var(--muted)" }}>-</span>;
+  const color = v > 0 ? "var(--up)" : v < 0 ? "var(--down)" : undefined;
   return (
     <span style={{ color }}>
       {v > 0 ? "+" : ""}

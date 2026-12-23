@@ -159,7 +159,7 @@ export function PythonPanel({
       )}
       <Space wrap style={{ marginTop: 12 }}>
         <Button
-          type="primary"
+          type={state?.steps.python.done ? "default" : "primary"}
           icon={<ThunderboltOutlined />}
           loading={starting === "pythonAll"}
           disabled={busy}
@@ -303,7 +303,7 @@ export function SeedsPanel({ state, starting, busy, onStart }: StepPanelProps) {
       />
       <Space wrap>
         <Button
-          type="primary"
+          type={state?.steps.seeds.done ? "default" : "primary"}
           loading={starting === "seeds"}
           disabled={busy || !state?.steps.database.done}
           onClick={() => onStart("seeds")}

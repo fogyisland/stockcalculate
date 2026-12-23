@@ -20,6 +20,9 @@ export interface AdminInput {
 
 const USERNAME_PATTERN = /^[A-Za-z0-9_.-]{3,32}$/;
 const PASSWORD_MIN_LENGTH = 8;
+/** bcrypt 只取前 72 字节，超长口令会被静默截断；这里显式限制，避免“看起来生效其实被截断”。 */
+const PASSWORD_MAX_LENGTH = 72;
+const DISPLAY_NAME_MAX_LENGTH = 64;
 const BCRYPT_ROUNDS = 10;
 
 export function assertValidAdminInput(input: AdminInput): AdminInput {
@@ -33,8 +36,14 @@ export function assertValidAdminInput(input: AdminInput): AdminInput {
   if (password.length < PASSWORD_MIN_LENGTH) {
     throw new Error(`密码至少 ${PASSWORD_MIN_LENGTH} 位`);
   }
+  if (password.length > PASSWORD_MAX_LENGTH) {
+    throw new Error(`密码最多 ${PASSWORD_MAX_LENGTH} 位`);
+  }
   if (password === username) {
     throw new Error("密码不能与用户名相同");
+  }
+  if (displayName && displayName.length > DISPLAY_NAME_MAX_LENGTH) {
+    throw new Error(`显示名最多 ${DISPLAY_NAME_MAX_LENGTH} 个字符`);
   }
   return { username, password, displayName };
 }

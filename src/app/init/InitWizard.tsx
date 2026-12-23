@@ -28,6 +28,14 @@ const STEP_META: { key: StepKey; title: string; description: string }[] = [
 /** 「完成」页的下标（四步之后）。 */
 const FINISH_STEP = STEP_META.length;
 
+/** 某一步完成后该翻到哪一页：优先从它之后找第一个未完成步骤，否则全局第一个未完成步骤，全完成则到「完成」页。 */
+function nextStepAfter(steps: InitWizardState["steps"], fromIndex: number): number {
+  const after = STEP_META.findIndex((meta, index) => index > fromIndex && !steps[meta.key].done);
+  if (after !== -1) return after;
+  const firstOpen = STEP_META.findIndex((meta) => !steps[meta.key].done);
+  return firstOpen === -1 ? FINISH_STEP : firstOpen;
+}
+
 async function readJson<T>(res: Response): Promise<T | null> {
   try {
     return (await res.json()) as T;
@@ -49,7 +57,9 @@ function readErrorText(payload: unknown, status: number, action: string): string
 
 export function InitWizard() {
   const [state, setState] = useState<InitWizardState | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // 轮询/拉取失败与「提交动作失败」分开存：轮询成功不应把刚弹出的动作错误冲掉。
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [forbidden, setForbidden] = useState(false);
   const [loading, setLoading] = useState(true);
   const [starting, setStarting] = useState<InitAction | null>(null);
@@ -90,16 +100,17 @@ export function InitWizard() {
           (meta) => !prevSteps[meta.key].done && payload.steps[meta.key].done,
         );
         if (justDone !== -1 && activeStepRef.current === justDone) {
-          setManualStep(Math.min(justDone + 1, FINISH_STEP));
+          // 目标步骤可能早已完成（如 Python 环境本机已就绪），直接跳到下一个真正待完成的步骤。
+          setManualStep(nextStepAfter(payload.steps, justDone));
         }
       }
 
       setState(payload);
-      setError(null);
+      setLoadError(null);
     } catch (err) {
       console.error("[init] load failed:", err);
       if (mountedRef.current && seq === requestSeqRef.current) {
-        setError(err instanceof Error ? err.message : "加载初始化状态失败");
+        setLoadError(err instanceof Error ? err.message : "加载初始化状态失败");
       }
     } finally {
       if (mountedRef.current && seq === requestSeqRef.current) setLoading(false);
@@ -124,6 +135,7 @@ export function InitWizard() {
   const start = useCallback(
     async (action: InitAction, extra: Record<string, unknown> = {}) => {
       setStarting(action);
+      setActionError(null);
       try {
         const res = await fetch("/api/init", {
           method: "POST",
@@ -136,7 +148,7 @@ export function InitWizard() {
       } catch (err) {
         console.error("[init] start failed:", err);
         if (mountedRef.current) {
-          setError(err instanceof Error ? err.message : "启动任务失败");
+          setActionError(err instanceof Error ? err.message : "启动任务失败");
         }
       } finally {
         if (mountedRef.current) setStarting(null);
@@ -189,6 +201,8 @@ export function InitWizard() {
   const job = state?.job ?? null;
   const jobError = job && !job.running && job.exitCode === 1 ? job.error : null;
   const failedAction = jobError ? job?.action ?? null : null;
+
+  const error = actionError ?? loadError;
 
   const currentDone = state ? Boolean(state.steps[STEP_META[Math.min(step, STEP_META.length - 1)].key].done) : false;
   const nextDisabled = (() => {
@@ -246,7 +260,10 @@ export function InitWizard() {
           description={error}
           style={{ marginBottom: 16 }}
           closable
-          onClose={() => setError(null)}
+          onClose={() => {
+            setActionError(null);
+            setLoadError(null);
+          }}
         />
       ) : null}
 
@@ -256,8 +273,16 @@ export function InitWizard() {
           current={step}
           onChange={(value) => goTo(value)}
           items={[
-            ...STEP_META.map((meta) => ({ title: meta.title, description: meta.description })),
-            { title: "完成", description: "解除熔断并进入登录页" },
+            ...STEP_META.map((meta, index) => ({
+              title: meta.title,
+              description: meta.description,
+              disabled: !canVisit(index),
+            })),
+            {
+              title: "完成",
+              description: "解除熔断并进入登录页",
+              disabled: !canVisit(FINISH_STEP),
+            },
           ]}
         />
       </Card>
