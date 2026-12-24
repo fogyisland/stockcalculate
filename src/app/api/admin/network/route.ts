@@ -3,6 +3,7 @@ import { apiHandler, BadRequestError } from "@/lib/api-error";
 import { requirePermission } from "@/lib/auth";
 import { RealtimeDaemonManager } from "@/lib/realtime-daemon-manager";
 import {
+  resolveDaemonOverrideProxyUrl,
   resolveDaemonProxyRuntime,
   resolveGlobalProxyUrl,
   validateNetworkSettingsInput,
@@ -35,7 +36,7 @@ async function buildInfo(): Promise<NetworkInfo> {
   const manager = RealtimeDaemonManager.getInstance();
   await manager.ensureReady();
   const daemonStatus = await manager.getStatus();
-  const daemonProxyUrl = daemonStatus.config.proxyUrl.trim() || null;
+  const daemonProxyUrl = resolveDaemonOverrideProxyUrl(daemonStatus.config) || null;
   const envProxy = process.env.STOCK_PROXY_URL?.trim() || null;
   const environment: NetworkSettingsEnvironment = {
     envProxyUrl: envProxy,

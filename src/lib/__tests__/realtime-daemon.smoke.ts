@@ -57,6 +57,29 @@ console.log("\n=== config normalization ===");
   );
   const validProxy = normalizeDaemonConfig({ proxyUrl: " http://127.0.0.1:10808 " });
   check("valid proxy trimmed", validProxy.proxyUrl === "http://127.0.0.1:10808");
+  const splitProxy = normalizeDaemonConfig({
+    proxyUrl: "socks5://user:p%3Ass@127.0.0.1:1080",
+  });
+  check(
+    "legacy embedded credentials split into fields",
+    splitProxy.proxyUrl === "socks5://127.0.0.1:1080" &&
+      splitProxy.proxyUsername === "user" &&
+      splitProxy.proxyPassword === "p:ss",
+  );
+  const explicitCreds = normalizeDaemonConfig({
+    proxyUrl: "http://127.0.0.1:10808",
+    proxyUsername: "u1",
+    proxyPassword: "p1",
+  });
+  check(
+    "explicit credential fields kept",
+    explicitCreds.proxyUsername === "u1" && explicitCreds.proxyPassword === "p1",
+  );
+  const orphanPassword = normalizeDaemonConfig({
+    proxyUrl: "http://127.0.0.1:10808",
+    proxyPassword: "only-pass",
+  });
+  check("password without username dropped", orphanPassword.proxyPassword === "");
 }
 
 console.log("\n=== proxy validation ===");
@@ -77,6 +100,8 @@ console.log("\n=== strict config validation ===");
     tradeSessionOnly: false,
     autoRestart: true,
     restartDelaySeconds: 8,
+    proxyUsername: "",
+    proxyPassword: "",
     proxyUrl: "",
   };
   const ok = validateDaemonConfigInput(valid);
@@ -90,6 +115,39 @@ console.log("\n=== strict config validation ===");
   check("non-boolean rejected", !badType.ok);
   const badProxy = validateDaemonConfigInput({ ...valid, proxyUrl: "127.0.0.1:10808" });
   check("proxy without scheme rejected", !badProxy.ok);
+  const creds = validateDaemonConfigInput({
+    ...valid,
+    proxyUrl: "http://127.0.0.1:10808",
+    proxyUsername: "  alice ",
+    proxyPassword: "s3cret",
+  });
+  check(
+    "three-field config accepted and trimmed",
+    creds.ok && creds.value.proxyUsername === "alice" && creds.value.proxyPassword === "s3cret",
+  );
+  const embedded = validateDaemonConfigInput({
+    ...valid,
+    proxyUrl: "http://bob:pw@127.0.0.1:10808",
+  });
+  check(
+    "embedded credentials migrated",
+    embedded.ok &&
+      embedded.value.proxyUrl === "http://127.0.0.1:10808" &&
+      embedded.value.proxyUsername === "bob" &&
+      embedded.value.proxyPassword === "pw",
+  );
+  const credsWithoutUrl = validateDaemonConfigInput({
+    ...valid,
+    proxyUrl: "",
+    proxyUsername: "alice",
+  });
+  check("credentials without proxy url rejected", !credsWithoutUrl.ok);
+  const passwordOnly = validateDaemonConfigInput({
+    ...valid,
+    proxyUrl: "http://127.0.0.1:10808",
+    proxyPassword: "pw",
+  });
+  check("password without username rejected", !passwordOnly.ok);
   const notObject = validateDaemonConfigInput(null);
   check("null body rejected", !notObject.ok);
 }
@@ -209,6 +267,8 @@ console.log("\n=== health judgment ===");
     tradeSessionOnly: true,
     autoRestart: true,
     restartDelaySeconds: 10,
+    proxyUsername: "",
+    proxyPassword: "",
     proxyUrl: "",
   };
   const baseRun: DaemonRunStats = {

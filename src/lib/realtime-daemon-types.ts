@@ -28,7 +28,16 @@ export interface RealtimeDaemonConfig {
   autoRestart: boolean;
   /** Delay before an automatic restart, in seconds (1-60). */
   restartDelaySeconds: number;
-  /** Optional STOCK_PROXY_URL override for the daemon process (empty = inherit). */
+  /**
+   * Optional per-daemon proxy override (three-row config: username / password /
+   * server URL). Empty proxyUrl = inherit the global external proxy. The
+   * effective STOCK_PROXY_URL is composed from these three fields, so legacy
+   * data that embedded credentials in the URL is split on load.
+   */
+  proxyUsername: string;
+  /** Optional proxy authentication password (only valid with proxyUsername). */
+  proxyPassword: string;
+  /** Proxy server URL without credentials, e.g. http://127.0.0.1:10808. */
   proxyUrl: string;
 }
 
@@ -38,6 +47,8 @@ export const DEFAULT_REALTIME_DAEMON_CONFIG: RealtimeDaemonConfig = {
   tradeSessionOnly: true,
   autoRestart: true,
   restartDelaySeconds: 10,
+  proxyUsername: "",
+  proxyPassword: "",
   proxyUrl: "",
 };
 

@@ -17,8 +17,97 @@ export const MAX_POLL_INTERVAL_SECONDS = 60;
 export const MIN_RESTART_DELAY_SECONDS = 1;
 export const MAX_RESTART_DELAY_SECONDS = 60;
 export const MAX_PROXY_URL_LENGTH = 300;
+export const MAX_PROXY_USERNAME_LENGTH = 200;
+export const MAX_PROXY_PASSWORD_LENGTH = 300;
 
 const PROXY_SCHEMES = new Set(["http", "https", "socks4", "socks4a", "socks5", "socks5h"]);
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
+
+interface SplitProxyUrl {
+  /** Proxy URL without embedded userinfo (scheme://host:port). */
+  proxyUrl: string;
+  username: string;
+  password: string;
+}
+
+function safeDecodeComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * Three-row proxy config: credentials are stored in dedicated fields, but a
+ * legacy URL with embedded `user:pass@` is still accepted and split out.
+ */
+function splitUrlCredentials(rawUrl: string): SplitProxyUrl {
+  const trimmed = rawUrl.trim();
+  if (trimmed.length === 0) return { proxyUrl: "", username: "", password: "" };
+  try {
+    const url = new URL(trimmed);
+    if (url.username.length === 0 && url.password.length === 0) {
+      return { proxyUrl: trimmed, username: "", password: "" };
+    }
+    const scheme = url.protocol.replace(/:$/, "").toLowerCase();
+    return {
+      proxyUrl: `${scheme}://${url.host}`,
+      username: safeDecodeComponent(url.username),
+      password: safeDecodeComponent(url.password),
+    };
+  } catch {
+    return { proxyUrl: trimmed, username: "", password: "" };
+  }
+}
+
+function validateProxyUsername(raw: string): string | null {
+  if (raw.length > MAX_PROXY_USERNAME_LENGTH) {
+    return `代理用户名长度不能超过 ${MAX_PROXY_USERNAME_LENGTH} 个字符`;
+  }
+  if (CONTROL_CHAR_PATTERN.test(raw)) return "代理用户名不能包含控制字符";
+  return null;
+}
+
+function validateProxyPassword(raw: string): string | null {
+  if (raw.length > MAX_PROXY_PASSWORD_LENGTH) {
+    return `代理密码长度不能超过 ${MAX_PROXY_PASSWORD_LENGTH} 个字符`;
+  }
+  if (CONTROL_CHAR_PATTERN.test(raw)) return "代理密码不能包含控制字符";
+  return null;
+}
+
+/** Resolve the three proxy fields into the validated triplet, or an error message. */
+function resolveCredentialFields(
+  rawUsername: unknown,
+  rawPassword: unknown,
+  embedded: { username: string; password: string },
+): { ok: true; username: string; password: string } | { ok: false; error: string } {
+  if (rawUsername !== undefined && rawUsername !== null && typeof rawUsername !== "string") {
+    return { ok: false, error: "proxyUsername 必须是字符串" };
+  }
+  if (rawPassword !== undefined && rawPassword !== null && typeof rawPassword !== "string") {
+    return { ok: false, error: "proxyPassword 必须是字符串" };
+  }
+  let username = typeof rawUsername === "string" ? rawUsername.trim() : "";
+  let password = typeof rawPassword === "string" ? rawPassword : "";
+  const userError = validateProxyUsername(username);
+  if (userError !== null) return { ok: false, error: userError };
+  const passError = validateProxyPassword(password);
+  if (passError !== null) return { ok: false, error: passError };
+
+  // Legacy: credentials pasted inside the URL, dedicated fields empty.
+  if (username.length === 0 && password.length === 0 && (embedded.username || embedded.password)) {
+    const embeddedUser = embedded.username.trim();
+    const embeddedUserError = validateProxyUsername(embeddedUser);
+    if (embeddedUserError !== null) return { ok: false, error: embeddedUserError };
+    const embeddedPassError = validateProxyPassword(embedded.password);
+    if (embeddedPassError !== null) return { ok: false, error: embeddedPassError };
+    username = embeddedUser;
+    password = embedded.password;
+  }
+  return { ok: true, username, password };
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -105,7 +194,25 @@ export function normalizeDaemonConfig(raw: unknown): RealtimeDaemonConfig {
   if (typeof raw.proxyUrl === "string") {
     const trimmed = raw.proxyUrl.trim();
     const error = validateProxyUrl(trimmed);
-    out.proxyUrl = error === null && trimmed.length <= MAX_PROXY_URL_LENGTH ? trimmed : "";
+    if (error === null && trimmed.length <= MAX_PROXY_URL_LENGTH) {
+      const split = splitUrlCredentials(trimmed);
+      const baseError = validateProxyUrl(split.proxyUrl);
+      if (baseError === null) {
+        out.proxyUrl = split.proxyUrl;
+        const creds = resolveCredentialFields(
+          raw.proxyUsername,
+          raw.proxyPassword,
+          { username: split.username, password: split.password },
+        );
+        if (creds.ok) {
+          out.proxyUsername = creds.username;
+          // Lenient load: a password without a username is simply dropped.
+          out.proxyPassword = creds.username.length > 0 ? creds.password : "";
+        } else {
+          out.proxyUrl = "";
+        }
+      }
+    }
   }
   return out;
 }
@@ -116,7 +223,16 @@ export function validateDaemonConfigInput(
 ): { ok: true; value: RealtimeDaemonConfig } | { ok: false; error: string } {
   if (!isRecord(raw)) return { ok: false, error: "请求体必须是 JSON 对象" };
 
-  const { enabled, pollIntervalSeconds, tradeSessionOnly, autoRestart, restartDelaySeconds, proxyUrl } = raw;
+  const {
+    enabled,
+    pollIntervalSeconds,
+    tradeSessionOnly,
+    autoRestart,
+    restartDelaySeconds,
+    proxyUrl,
+    proxyUsername,
+    proxyPassword,
+  } = raw;
 
   if (typeof enabled !== "boolean") return { ok: false, error: "enabled 必须是布尔值" };
 
@@ -155,6 +271,37 @@ export function validateDaemonConfigInput(
   const proxyError = validateProxyUrl(proxyUrl);
   if (proxyError !== null) return { ok: false, error: proxyError };
 
+  const split = splitUrlCredentials(proxyUrl);
+  const baseError = validateProxyUrl(split.proxyUrl);
+  if (baseError !== null) return { ok: false, error: baseError };
+  const creds = resolveCredentialFields(proxyUsername, proxyPassword, {
+    username: split.username,
+    password: split.password,
+  });
+  if (!creds.ok) return { ok: false, error: creds.error };
+
+  if (split.proxyUrl.length === 0) {
+    if (creds.username.length > 0 || creds.password.length > 0) {
+      return { ok: false, error: "填写代理用户名或密码前请先填写代理服务器 URL" };
+    }
+    return {
+      ok: true,
+      value: {
+        enabled,
+        pollIntervalSeconds: round2(pollIntervalSeconds),
+        tradeSessionOnly,
+        autoRestart,
+        restartDelaySeconds: round2(restartDelaySeconds),
+        proxyUsername: "",
+        proxyPassword: "",
+        proxyUrl: "",
+      },
+    };
+  }
+  if (creds.password.length > 0 && creds.username.length === 0) {
+    return { ok: false, error: "填写代理密码时必须同时填写代理用户名" };
+  }
+
   return {
     ok: true,
     value: {
@@ -163,7 +310,9 @@ export function validateDaemonConfigInput(
       tradeSessionOnly,
       autoRestart,
       restartDelaySeconds: round2(restartDelaySeconds),
-      proxyUrl: proxyUrl.trim(),
+      proxyUsername: creds.username,
+      proxyPassword: creds.password,
+      proxyUrl: split.proxyUrl,
     },
   };
 }

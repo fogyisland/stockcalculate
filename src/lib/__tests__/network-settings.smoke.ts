@@ -7,6 +7,7 @@ import {
   maskProxyUrl,
   normalizeNetworkSettings,
   proxyRuntimeKey,
+  resolveDaemonOverrideProxyUrl,
   resolveDaemonProxyRuntime,
   resolveEffectiveProxyUrl,
   resolveGlobalProxyUrl,
@@ -215,6 +216,22 @@ console.log("\n=== proxy scope runtime ===");
   check(
     "daemon explicit override beats scope off",
     daemonOverride.enabled && daemonOverride.proxyUrl === "http://127.0.0.1:7890",
+  );
+  check(
+    "daemon three-field override composes credentials",
+    resolveDaemonOverrideProxyUrl({
+      proxyUrl: "socks5://127.0.0.1:1080",
+      proxyUsername: "u@x",
+      proxyPassword: "p:ss",
+    }) === "socks5://u%40x:p%3Ass@127.0.0.1:1080",
+  );
+  check(
+    "daemon override empty url yields empty",
+    resolveDaemonOverrideProxyUrl({
+      proxyUrl: "",
+      proxyUsername: "user",
+      proxyPassword: "pass",
+    }) === "",
   );
 
   const baseEnv: NodeJS.ProcessEnv = {

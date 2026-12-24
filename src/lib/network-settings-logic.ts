@@ -233,6 +233,20 @@ export function resolveGlobalProxyUrl(settings: NetworkSettings): string {
   return composeProxyUrl(settings.proxyUrl, settings.username, settings.password);
 }
 
+/**
+ * Per-daemon override composed from the three-row config (username / password /
+ * server URL). Empty string means "no daemon override — inherit global".
+ */
+export function resolveDaemonOverrideProxyUrl(config: {
+  proxyUrl?: string | null;
+  proxyUsername?: string | null;
+  proxyPassword?: string | null;
+}): string {
+  const base = (config.proxyUrl ?? "").trim();
+  if (base.length === 0) return "";
+  return composeProxyUrl(base, config.proxyUsername ?? "", config.proxyPassword ?? "");
+}
+
 /** Mask credentials in a proxy URL for display / logs. */
 export function maskProxyUrl(proxyUrl: string): string {
   const text = proxyUrl.trim();

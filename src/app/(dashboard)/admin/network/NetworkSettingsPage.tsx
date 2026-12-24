@@ -349,27 +349,15 @@ export function NetworkSettingsPage() {
                 }}
               >
                 <Form.Item
-                  label="代理地址"
-                  name="proxyUrl"
-                  rules={[{ max: 300, message: "代理地址长度不能超过 300" }]}
-                  extra="支持 http / https / socks4 / socks5，必须显式指定端口。留空表示继承服务端环境变量或自动探测本机代理；保存后新启动的 Python 任务自动生效，运行中的行情守护进程会自动重启应用新代理。"
-                >
-                  <Input
-                    placeholder="例如 http://127.0.0.1:10808 或 socks5://127.0.0.1:1080"
-                    allowClear
-                    autoComplete="off"
-                  />
-                </Form.Item>
-                <Form.Item
-                  label="代理用户名（可选）"
+                  label="用户名"
                   name="username"
                   rules={[{ max: 200, message: "代理用户名长度不能超过 200" }]}
-                  extra="代理服务需要认证时填写；不需要认证请留空。也可以直接把带用户名密码的代理 URL 粘贴到上方，保存时会自动拆分。"
+                  extra="代理服务需要认证时填写；不需要认证请留空。"
                 >
                   <Input placeholder="例如 user" allowClear autoComplete="off" />
                 </Form.Item>
                 <Form.Item
-                  label="代理密码（可选）"
+                  label="密码"
                   name="password"
                   dependencies={["username"]}
                   rules={[
@@ -390,6 +378,18 @@ export function NetworkSettingsPage() {
                   <Input.Password
                     placeholder="代理密码，可留空"
                     autoComplete="new-password"
+                  />
+                </Form.Item>
+                <Form.Item
+                  label="代理服务器 URL"
+                  name="proxyUrl"
+                  rules={[{ max: 300, message: "代理地址长度不能超过 300" }]}
+                  extra="支持 http / https / socks4 / socks5，必须显式指定端口；不要在这里再写用户名密码（请填上方两行，旧数据里内嵌的凭据保存时会自动拆出）。留空表示继承服务端环境变量或自动探测本机代理；保存后新启动的 Python 任务自动生效，运行中的行情守护进程会自动重启应用新代理。"
+                >
+                  <Input
+                    placeholder="例如 http://127.0.0.1:10808 或 socks5://127.0.0.1:1080"
+                    allowClear
+                    autoComplete="off"
                   />
                 </Form.Item>
                 <Form.Item

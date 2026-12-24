@@ -18,6 +18,7 @@ import { APP_ROOT, DATA_DIR, SCRIPTS_DIR } from "./app-paths";
 import { isTradingTime } from "./is-trading-time";
 import {
   proxyRuntimeKey,
+  resolveDaemonOverrideProxyUrl,
   resolveDaemonProxyRuntime,
   maskProxyUrl,
 } from "./network-settings-logic";
@@ -232,8 +233,12 @@ export class RealtimeDaemonManager {
       const wasDisabled = !previous.enabled;
       const globalSettings = getNetworkSettingsSync();
       const proxyChanged =
-        proxyRuntimeKey(resolveDaemonProxyRuntime(previous.proxyUrl, globalSettings)) !==
-        proxyRuntimeKey(resolveDaemonProxyRuntime(next.proxyUrl, globalSettings));
+        proxyRuntimeKey(
+          resolveDaemonProxyRuntime(resolveDaemonOverrideProxyUrl(previous), globalSettings),
+        ) !==
+        proxyRuntimeKey(
+          resolveDaemonProxyRuntime(resolveDaemonOverrideProxyUrl(next), globalSettings),
+        );
       this.consecutiveCrashes = 0;
       this.lastHealthRestartAt = 0;
 
@@ -318,7 +323,7 @@ export class RealtimeDaemonManager {
     return this.runExclusive(async () => {
       if (!this.proc || !this.config.enabled) return { restarted: false };
       const runtime = resolveDaemonProxyRuntime(
-        this.config.proxyUrl,
+        resolveDaemonOverrideProxyUrl(this.config),
         getNetworkSettingsSync(),
       );
       if (proxyRuntimeKey(runtime) === this.spawnedProxyKey) return { restarted: false };
@@ -528,7 +533,7 @@ export class RealtimeDaemonManager {
     proxyKey: string;
   } {
     const runtime = resolveDaemonProxyRuntime(
-      this.config.proxyUrl,
+      resolveDaemonOverrideProxyUrl(this.config),
       getNetworkSettingsSync(),
     );
     const baseEnv: NodeJS.ProcessEnv = {

@@ -19,7 +19,7 @@ import {
   SyncOutlined,
 } from "@ant-design/icons";
 import Link from "next/link";
-import { maskProxyUrl } from "@/lib/network-settings-logic";
+import { maskProxyUrl, resolveDaemonOverrideProxyUrl } from "@/lib/network-settings-logic";
 import { apiErrorMessage, httpStatusFallback } from "@/lib/ui-errors";
 import {
   DEFAULT_REALTIME_DAEMON_CONFIG,
@@ -257,6 +257,8 @@ export function RealtimeDaemonPage() {
   const healthMeta = status ? HEALTH_META[status.health.level] : HEALTH_META.disabled;
   const run = status?.run ?? null;
   const lifetime = status?.lifetime ?? null;
+  const daemonOverrideUrl = status ? resolveDaemonOverrideProxyUrl(status.config) : "";
+  const daemonOverrideDisplay = daemonOverrideUrl ? maskProxyUrl(daemonOverrideUrl) : "";
 
   return (
     <div className="page-stack">
@@ -467,22 +469,56 @@ export function RealtimeDaemonPage() {
                   <InputNumber min={1} max={60} step={1} style={{ width: 160 }} />
                 </Form.Item>
                 <Form.Item
-                  label="代理地址"
+                  label="用户名"
+                  name="proxyUsername"
+                  rules={[{ max: 200, message: "代理用户名长度不能超过 200" }]}
+                  extra={
+                    <>
+                      代理服务需要认证时填写；不需要认证请留空。留空代理服务器 URL
+                      时表示继承{" "}
+                      <Link href="/admin/network">网络代理</Link>{" "}
+                      中的全局外部代理或服务端环境变量。
+                    </>
+                  }
+                >
+                  <Input placeholder="例如 user" allowClear autoComplete="off" />
+                </Form.Item>
+                <Form.Item
+                  label="密码"
+                  name="proxyPassword"
+                  dependencies={["proxyUsername"]}
+                  rules={[
+                    { max: 300, message: "代理密码长度不能超过 300" },
+                    ({ getFieldValue }) => ({
+                      validator(_rule, value: unknown) {
+                        const password = typeof value === "string" ? value : "";
+                        const username = String(getFieldValue("proxyUsername") ?? "").trim();
+                        if (password.length > 0 && username.length === 0) {
+                          return Promise.reject(new Error("填写代理密码时必须同时填写用户名"));
+                        }
+                        return Promise.resolve();
+                      },
+                    }),
+                  ]}
+                  extra="仅使用用户名认证（无密码）时这里留空即可。"
+                >
+                  <Input.Password placeholder="代理密码，可留空" autoComplete="new-password" />
+                </Form.Item>
+                <Form.Item
+                  label="代理服务器 URL"
                   name="proxyUrl"
                   rules={[{ max: 300, message: "代理地址长度不能超过 300" }]}
                   extra={
                     <>
-                      留空继承{" "}
-                      <Link href="/admin/network">网络代理</Link>{" "}
-                      中的全局外部代理或服务端环境变量；填写后以 STOCK_PROXY_URL
-                      注入守护进程并优先生效，修改代理地址会自动重启进程。需要认证时可写为
-                      http://用户名:密码@主机:端口。
+                      格式为 http / https / socks4 / socks5 加主机端口；填写后以
+                      STOCK_PROXY_URL 注入守护进程并优先生效，修改后会自动重启进程。
                     </>
                   }
                 >
                   <Input
-                    placeholder="例如 http://127.0.0.1:10808 或 http://user:pass@127.0.0.1:10808"
+                    placeholder="例如 http://127.0.0.1:10808 或 socks5://127.0.0.1:1080"
                     allowClear
+                    autoComplete="off"
                   />
                 </Form.Item>
                 <Space wrap>
@@ -529,9 +565,9 @@ export function RealtimeDaemonPage() {
                   <span className="muted"> · {status.bridge.url}</span>
                 </SpecRow>
                 <SpecRow label="出网代理">
-                  {status.config.proxyUrl ? (
+                  {daemonOverrideDisplay ? (
                     <>
-                      <code>{maskProxyUrl(status.config.proxyUrl)}</code>
+                      <code>{daemonOverrideDisplay}</code>
                       <span className="muted">（守护进程独立覆盖）</span>
                     </>
                   ) : (
